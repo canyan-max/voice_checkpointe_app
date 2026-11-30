@@ -88,13 +88,15 @@ void wk_system_clock_config(void)
 {
   /* reset crm */
   crm_reset();
-
   /* enable pwc periph clock */
   crm_periph_clock_enable(CRM_PWC_PERIPH_CLOCK, TRUE);
-
   /* config ldo voltage */
-  pwc_ldo_output_voltage_set(PWC_LDO_OUTPUT_1V1);
- 
+  /* Boot may already have set this voltage. */
+  if (PWC_LDO_OUTPUT_1V1 != PWC->ldoov_bit.ldoovsel)
+  {
+    pwc_ldo_output_voltage_set(PWC_LDO_OUTPUT_1V1);
+  }
+
   /* set the flash clock divider */
   flash_clock_divider_set(FLASH_CLOCK_DIV_2);
 

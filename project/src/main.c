@@ -76,6 +76,7 @@
 /* private user code ---------------------------------------------------------*/
 /* add user code begin 0 */
 
+
 /* add user code end 0 */
 
 /**
@@ -91,10 +92,8 @@ int main(void)
   __DSB();
   __ISB();
   /* add user code end 1 */
-
   /* system clock config. */
   wk_system_clock_config();
-
   /* config periph clock. */
   wk_periph_clock_config();
 
@@ -158,7 +157,6 @@ int main(void)
                         EDMA_STREAM1_BUFFER_SIZE);
   /* enable stream */
   edma_stream_enable(EDMA_STREAM1, TRUE);
-
   /* init usart1 function. */
   wk_usart1_init();
 

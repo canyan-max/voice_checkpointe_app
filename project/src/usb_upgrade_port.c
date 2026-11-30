@@ -175,7 +175,10 @@ void usb_upgrade_port_poll(void) {
     if (0U != s_active) {
         const firmware_upgrade_progress_t progress = firmware_upgrade_app_poll(&s_crc32);
         if (FIRMWARE_UPGRADE_PROGRESS_DONE == progress) {
+            /* DONE means the image and the published marker passed readback. */
             usb_upgrade_port_finish(NULL, 0U);
+            plat_log_i("USB_OTA rebooting into Boot");
+            plat_system_reset();
         } else if (FIRMWARE_UPGRADE_PROGRESS_WORKING != progress) {
             usb_upgrade_port_finish("staging or verification", (unsigned int)progress);
         }

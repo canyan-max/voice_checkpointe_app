@@ -32,4 +32,8 @@ void plat_delay_ms(uint32_t ms)
 
     wk_delay_ms(ms);
 }
+
+void plat_system_reset(void) {
+    NVIC_SystemReset();
+}
 /* end of  file -------------------------------------------------------------*/

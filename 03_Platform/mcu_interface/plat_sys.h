@@ -27,6 +27,7 @@ extern "C" {
 /* functions ----------------------------------------------------------------*/
 uint32_t plat_tick_get_ms(void);
 void     plat_delay_ms(uint32_t ms);
+void     plat_system_reset(void);
 void     plat_dcache_invalidate(void *p_addr, int32_t size);
 
 #ifdef __cplusplus

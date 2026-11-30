@@ -1,72 +1,64 @@
 # USB 固件升级：APP 与 Boot 交接记录
 
-记录日期：2026-11-27。本文记录当前已验证的基线、下一步设计和待办。当前固件只完成暂存和安装判断，尚不会安装固件。
+更新日期：2026-11-30。正式安装已接入 Boot，通过主机模拟与 Keil 编译；已在现有板完成一次实际安装和跳转。
 
-## 1. 当前进度
+## 1. 验证记录
 
-| 环节 | 当前行为 | 验证情况 |
-| --- | --- | --- |
-| USB → QSPI | APP 识别 FAT32 U 盘后，按 SW2 将 `1:/UPDATE.BIN` 分块写入 QSPI。按源文件与 QSPI 回读的 CRC32 核对，成功后写入待安装记录。 | 实板通过。早期曾导出 `READBACK.BIN` 用电脑按字节比对；现已移除导出，保留回读校验。 |
-| Boot QSPI 检查 | 先探测 JEDEC 和状态，再只读检查待安装记录。没有有效提交标记时跳过整包；有标记时检查长度、目标地址、向量和 CRC32，同时与板上 APP 逐字节比较。 | 实板已见 `no request`、`same image, skip` 和 `copy needed (check only)`。坏包及读失败路径在主机模拟中覆盖。 |
-| Boot → APP | Boot 使用复位时钟，只初始化检查和日志所需的外设。跳转前停 SysTick、清挂起、切换 VTOR/MSP，再进入 APP 的复位入口。APP 在 `main()` 的用户区重设 VTOR。 | 实板通过；APP 日志、播放、QSPI 配置读取及 USB 重新就绪正常。 |
-| 内部 Flash | 曾手动触发尾部 2 KiB 扇区擦写、自检读回和恢复空白。正式升级判断仍是只读，当前不会擦写 APP 区，也不会清待安装标记。 | Bank 2 尾扇区实板通过；正式 APP 区、Bank 1 擦写、跨 Bank 和断电恢复尚未验证。 |
+| 环节 | 验证情况 |
+| --- | --- |
+| USB → QSPI | FAT32 U 盘按 SW2 暂存约 286 KB 的 APP BIN，QSPI 回读 CRC32 与原文件一致，实板通过。曾导出 READBACK.BIN 用电脑逐字节比对，现已移除导出。新版 APP 确认提交标记、关闭文件并卸载 U 盘后自动软复位，已随完整升级流程实板通过。 |
+| Boot → APP | 使用复位时钟做最小初始化，再停止 SysTick、清挂起、切换 VTOR/MSP 后跳转，旧版实板通过；APP 播放、读取 QSPI 配置、USB 重新就绪正常。 |
+| Boot 元数据单线读取 | **现有板有请求时已随正式安装通过；空白新板（QE=0）只做了模拟，尚未上板验证。** 模拟覆盖 QE=0、元数据全 FF、有意保留的无效标记；没有有效提交字时不走 0x6B 四线镜像读取。 |
+| Boot 正式擦写 | 旧尾扇区自检只验证过 Bank 2 的 0x080FF800；现在已移除自检与只读探针。正式安装通过真实 APP BIN（285904 字节，CRC32 7BE2F652）的主机模拟，以及 Keil 全量编译（0 错误、0 警告）。现有板重新下载 Boot 后，成功安装 QSPI 中已有的待升级包，回读校验及跳转通过。跨 Bank、冷启动确认请求已消费和断电恢复待验证。 |
 
-最近实板记录：
+旧版实板参考：USB 暂存约 6.2 秒；异版只检查镜像约 3.1 秒。本次 Boot 日志为「installed, verified: rc=0」，Boot 更新流程用时 23679 ms（含校验、擦写和回读）。随后跳转到 0x08008000，APP 日志、TF 卡识别、VTX 就绪及 USB 就绪均正常。此次用的是 QSPI 已暂存的包。随后用户用新版 APP 实测确认：按 SW2 从 U 盘暂存 → APP 自动软复位 → Boot 安装并校验 → 跳转到 APP，流程跑通。23.679 秒是前一次 Boot 安装日志的耗时。
 
-- 同版暂存：`285792` 字节，CRC32 `B9781E1E`，USB 暂存并校验用时 `6209 ms`；Boot 打印 `BOOT OTA same image, skip`，随后 APP 正常启动。
-- 异版暂存：`285712` 字节，CRC32 `8E272880`，USB 暂存并校验用时 `6202 ms`；Boot 打印 `BOOT OTA copy needed (check only)`，随后仍启动板上的旧 APP。
-- 异版冷启动检查：Boot 的 CRC32 由逐位计算改成 64 字节查表后，检查用时从 `9514 ms` 降到 `3119 ms`，准备跳转时间为 `3122 ms`。当前标记不清，所以复位后会重复检查；这不是正常无更新启动应有的耗时。
+### 时钟交接
+
+- 当前决定：Boot 保持复位后的 HICK，不调用 wk_system_clock_config()；外设时钟、NVIC、SysTick、GPIO、QSPI 和 UART5 正常初始化，再从第二个用户区调用 boot_startup_run()。APP 在初始化外设之前设置 1.1 V LDO，并启动 HEXT 和 PLL。
+- 实板对照：Boot 和 APP 都配置主时钟时，APP 的 LDO 写入前能观察到灯标记，写入后没有看到下一标记。在 Boot 已写 1.1 V 的测试配置下，仅注释 APP 的同档位写入后恢复启动。8 MHz 晶体不振荡是当时的观测，不能据此认定晶体故障；重复写入失败的底层原因未确认。
+- 当前 APP 读取 LDO 档位，已经是 1.1 V 就跳过写入，否则设置为 1.1 V。Boot 的 Work Bench 工程已设置不在 main() 自动调用 wk_system_clock_config()；重新生成后仍需核对。
 
 ## 2. 两侧共用约定
 
-| 区域 | 地址（末地址包含） | 用途 |
+| 区域 | 地址（含末地址） | 用途 |
 | --- | --- | --- |
-| 内部 Flash：Boot | `0x08000000–0x08007FFF` | 32 KiB，Boot 链接上限。 |
-| 内部 Flash：APP | `0x08008000–0x080FF7FF` | 990 KiB，Keil IROM1 Size 为 `0x000F7800`。 |
-| 内部 Flash：自检 | `0x080FF800–0x080FFFFF` | 2 KiB，暂保留；不在正式安装范围内。 |
-| QSPI：LittleFS | `0x00000000–0x00DFFFFF` | 14 MiB，存放现有配置。 |
-| QSPI：升级元数据 | `0x00E00000–0x00E00FFF` | 4 KiB，独立扇区。 |
-| QSPI：暂存镜像 | `0x00E01000–0x00FFFFFF` | 物理暂存区；当前镜像大小仍受内部 APP 容量限制。 |
+| 内部 Flash：Boot | 0x08000000–0x08007FFF | 32 KiB，Boot 链接上限。 |
+| 内部 Flash：APP | 0x08008000–0x080FF7FF | 990 KiB，Keil IROM1 Size 为 0x000F7800。 |
+| 内部 Flash：安装保护 | 0x080FF800–0x080FFFFF | 2 KiB 独立扇区，原自检区。首字 FFFFFFFF 表示空闲，任何非 FFFFFFFF（包括部分写入）都表示安装未结束。 |
+| QSPI：LittleFS | 0x00000000–0x00DFFFFF | 14 MiB，存放配置。 |
+| QSPI：升级元数据 | 0x00E00000–0x00E00FFF | 4 KiB，独立扇区。 |
+| QSPI：暂存镜像 | 0x00E01000–0x00FFFFFF | 镜像大小仍受内部 APP 区容量限制。 |
 
-当前元数据 V1 是 4 个 32 位小端字段，从 `0x00E00000` 起：
+元数据 V1 不变，从 0x00E00000 起依次是四个 32 位小端字段：镜像字节数、CRC32、目标地址 0x08008000、提交字 0x3141544F。APP 暂存前先擦元数据；镜像写入并回读校验后才发布提交字。Boot 消费请求只把 0x00E0000C 处的提交字写零并回读，无需擦 QSPI 扇区。APP 下一次暂存仍负责擦该元数据扇区。
 
-| 偏移 | 字段 |
+升级文件是**链接到 0x08008000 的 APP 原始 BIN**，在 FAT32 根目录命名为 UPDATE.BIN。两侧地址在各自的 00_Project_Config/board_storage_layout.h，APP 的 Keil 链接区也要同时核对。
+
+## 3. Boot 安装顺序
+
+| 条件 | Boot 动作 |
 | --- | --- |
-| `0x00` | 镜像字节数 |
-| `0x04` | 镜像 CRC32 |
-| `0x08` | 目标地址，必须为 `0x08008000` |
-| `0x0C` | 提交标记 `0x3141544F`，前三个字段写入并回读成功后才写 |
+| 无安装保护、无有效提交字 | 跳过整包，只检查 APP 向量并跳转。空白新板的 QSPI 元数据全 FF 走这条路径。 |
+| 无安装保护、包已确认无效或与当前 APP 相同 | 消费请求，尝试启动当前 APP。QSPI 瞬时读失败则保留请求。 |
+| 包有效且与当前 APP 不同 | 先确认目标地址、长度、向量与整包 CRC32；写入并确认内部安装保护字；逐扇区擦除并按 512 字节写入、回读；最后再次核对内部 APP 的整包 CRC32。 |
+| APP 校验通过 | 先擦并确认内部安装保护扇区，再消费 QSPI 请求，然后跳转。两步之间掉电时，下次可识别同版并继续消费；消费失败时，可启动已验证的 APP，下次重试清标记。 |
+| 有安装保护且安装失败或暂存不可读 | 保留请求和保护字。下次复位若暂存有效可重装；请求缺失或暂存已坏时留在 Boot，现阶段需要烧录器恢复。 |
 
-APP 在暂存前先擦旧元数据；镜像写完并校验成功后，才发布完整记录。升级文件是**链接到 `0x08008000` 的 APP 生成的原始 BIN**，改名为 `UPDATE.BIN`；烧录器下载用各自的 HEX。两工程地址约定分别在各自的 `00_Project_Config/board_storage_layout.h`，改动时要一起核对。
+只擦新镜像覆盖的 APP 扇区；不会擦 Boot、LittleFS 或超出镜像覆盖范围的旧 APP 扇区。最后不足 4 字节按 FF 填充。保护扇区必须保持独立；只重烧 Boot 或 APP 不一定会清掉之前留下的保护字。
 
-## 3. 下一步方案（未实现）
+## 4. 分层和待验证事项
 
-**APP 负责准备升级包，Boot 负责决定并执行安装。** USB、TF、RS485 将来只负责提供输入数据，复用同一套 APP 暂存流程。LittleFS 和 OTA 共用现有 QSPI 锁；本阶段不新增存储任务。
-
-| Boot 的判断 | 下一步动作 |
+| 层 | 文件及职责 |
 | --- | --- |
-| 没有待安装请求，也没有安装中状态 | 只读元数据并检查现有 APP 向量，然后跳转。不要读整份 QSPI 镜像。 |
-| 有请求，已确认字段或镜像无效，且还没擦过 APP | 清掉请求，再启动现有 APP，避免下次开机重扫同一坏包。 |
-| 有请求，镜像有效，与内部 APP 完全一致 | 清掉请求，启动现有 APP。 |
-| 有请求，镜像有效，与内部 APP 不同 | 完整校验通过后，先持久化并确认「安装已开始」，再擦写 APP 区。写完从内部 Flash 回读校验，通过后才能清标记并跳转。 |
-| QSPI 读超时或设备读失败 | 不把读失败当成 CRC 错误。尚未开始擦写时保留请求，可跳现有 APP；安装已开始时不能跳到可能只写了一半的 APP。 |
-| 安装途中断电、擦写失败或内部回读不匹配 | 保留安装状态，下次从已验证的暂存镜像重新安装。暂存镜像不可用时留在 Boot。 |
+| APP | project/src/usb_upgrade_port.c 处理 U 盘、按键和软复位；01_App/firmware_upgrade_app.c 管理暂存会话；02_Service/firmware_staging_service.c 管理写入、校验和标记。 |
+| Boot 入口 | project/src/main.c 保持复位时钟，完成外设初始化后调用启动入口，并提供毫秒计时、跳转前清理和留守清理回调；project/src/boot_startup.c 负责调用升级 Service、记录日志和跳转 APP。 |
+| Boot Service | 02_Service/boot_update_service.c 决定跳过、丢弃、安装或留在 Boot，负责 CRC32 和擦写顺序。 |
+| Boot Platform / Impl | 03_Platform/bsp/bsp_boot_storage.c 处理 QSPI NOR 命令；03_Platform/mcu_interface/boot_internal_flash.h 定义内部 Flash 接口；04_Impl/mcu_at32/at32f435_boot_internal_flash.c 限定擦写范围并调用原厂驱动。 |
 
-「安装已开始」建议用独立状态字段，先定编码和写入顺序，再改两侧代码。至少要保证：第一次擦 APP 之前，状态已经写入并回读确认；安装后内部回读成功之前不得擦状态；无法明确判断是否开始过安装时，不把一个看起来合理的向量表当成 APP 完整的证据。旧 V1 记录能否沿用、状态写到一半怎么判定、用擦除还是写失效值来消费请求，都需要在实现前确认。
+- [ ] 新板首次下载 Boot + APP 后冷启动：QSPI 空白、QE 未置位，确认 BOOT OTA no request 后进入 APP。
+- [x] 现有板用新版 APP 验证 USB 暂存、APP 自动软复位、Boot 安装校验及跳转流程。
+- [x] 恢复到复位时钟下的最小初始化入口并保留回调后，重烧 Boot 实测通过：无请求检查 1 ms，随后跳转 APP，TF 卡识别、VTX 和 USB 均已就绪。完整初始化后再跳转曾出现反复进入 Boot，具体复位原因未定位。
+- [ ] 再冷上电，确认 BOOT OTA no request，记录普通启动和安装耗时；用同版、坏包分别确认不会擦 APP。
+- [ ] 有可恢复的测试板后再测跨 Bank、断电恢复和 QSPI 清标记失败。TF、RS485 和 4G 留待后续。
 
-## 4. 待办顺序
-
-- [ ] **先定元数据状态表**：空、待安装、安装已开始、已消费/无效；约定 V1 兼容、NOR 位写入方向、写到一半的判定，以及清标记失败后的处理。
-- [ ] **先测只读及清标记分支**：无请求直接启动、同版清标记、坏包清标记，下一次冷上电不要重扫；QSPI 读失败时保留请求。先不擦 APP。
-- [ ] **再接正式擦写**：复用厂商内部 Flash 擦写接口；在 Boot 侧限制 APP 地址范围与扇区边界，验证 Bank 1 和跨 Bank，覆盖最后不足一个字的写入及内部回读。Boot 和尾部自检区都不能被擦到。
-- [ ] **断电恢复实测**：至少覆盖标记发布前、第一次擦 APP 后、写入中、内部校验成功但尚未清标记。每个阶段检查日志、是否重试及是否误跳转。
-- [ ] **完成验证后收尾**：记录无请求冷启动耗时和一次完整安装耗时，建立 APP/Boot 配套版本；再决定是否删除自检、回收尾部 2 KiB。TF 和 RS485 后续接入，4G 暂缓。
-
-## 5. 代码入口与重现
-
-| 工程 | 入口 |
-| --- | --- |
-| APP | `project/src/usb_upgrade_port.c`：U 盘和 SW2；`01_App/firmware_upgrade_app.c`：暂存会话；`02_Service/firmware_staging_service.c`：分区、擦写和发布标记；`project/src/main.c`：APP VTOR。 |
-| Boot | `project/src/main.c`：上电检查、日志和跳转；`02_Service/boot_staging_probe.c`：读记录、校验与比较；`03_Platform/bsp/bsp_boot_storage.c`：QSPI 探测和数据读取；`02_Service/boot_flash_selftest.c`：尾扇区自检。 |
-
-两工程都在 `01_Prg`，目录分别是 `App/voice_checkpointe_app` 和 `Boot/voice_checkpointe_boot`。HEX 在各自的 `project/MDK_V5/objects/`，APP BIN 在 `project/MDK_V5/listings/voice_checkpointe_app.bin`。配套下载选 **Erase Sectors**，避免全片擦除。异版判断测试时，只把新版 BIN 通过 U 盘暂存，不用烧录器覆盖板上的 APP。待正式安装接通后，可通过新版启动日志识别安装结果。
+HEX 在两工程各自的 project/MDK_V5/objects/，APP BIN 在 project/MDK_V5/listings/voice_checkpointe_app.bin。单独更新 Boot 用 Erase Sectors，避免擦掉现有 APP。
