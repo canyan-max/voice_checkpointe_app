@@ -39,7 +39,6 @@
 
 /* private define ------------------------------------------------------------*/
 /* add user code begin private define */
-#define START_TEST_TASK_STACK_WORDS      1536U
 #define START_TEST_KEY_POLL_MS             10U
 #define START_TEST_KEY_DEBOUNCE_MS         30U
 #define START_TEST_KEY_LONG_PRESS_MS     1000U
@@ -470,7 +469,7 @@ void freertos_task_create(void)
   /* create start_test_tasks task */
   xTaskCreate(start_or_test_f,
               "start_test_tasks",
-              512,
+              1536,
               NULL,
               0,
               &start_test_tasks_handle);
@@ -624,7 +623,7 @@ void start_or_test_f(void *pvParameters)
                (int32_t)remote_modem_app_init(&modem_io));
   }
 #endif
-  plat_log_i("Audio app init=%d, SW3=volume-5, SW4=volume+5", (int32_t)app_ret);
+//  plat_log_i("Audio app init=%d, SW3=volume-5, SW4=volume+5", (int32_t)app_ret);
 
   now_ms = plat_tick_get_ms();
   for(button_index = 0U;

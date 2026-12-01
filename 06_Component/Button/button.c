@@ -159,7 +159,7 @@ button_status_t button_init(button_t              *p_button,
     p_button->timing         = *p_timing;
     p_button->edge_time_ms   = now_ms;
     p_button->press_time_ms  = now_ms;
-    p_button->release_time_ms = now_ms;
+    p_button->release_time_ms= now_ms;
     p_button->raw_pressed    = initial_pressed;
     p_button->stable_pressed = initial_pressed;
     p_button->state          = (uint8_t)BUTTON_STATE_IDLE;

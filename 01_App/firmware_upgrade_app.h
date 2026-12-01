@@ -34,6 +34,11 @@ typedef struct FIRMWARE_UPGRADE_LOCK_T {
     void (*pf_unlock)(void);
 } firmware_upgrade_lock_t;
 
+typedef struct FIRMWARE_UPGRADE_PACKAGE_INFO_T {
+    uint32_t version;
+    uint32_t image_size;
+} firmware_upgrade_package_info_t;
+
 typedef enum FIRMWARE_UPGRADE_PROGRESS_T {
     FIRMWARE_UPGRADE_PROGRESS_IDLE = 0U,
     FIRMWARE_UPGRADE_PROGRESS_WORKING,
@@ -46,9 +51,11 @@ typedef enum FIRMWARE_UPGRADE_PROGRESS_T {
 /* function  ------------------------------------------------------------------------------------*/
 
 /* All session calls belong to one task. Sources in other tasks must hand work to it. */
-void           firmware_upgrade_app_init(const firmware_upgrade_lock_t *p_lock);
-uint32_t       firmware_upgrade_app_capacity(void);
-platform_err_t firmware_upgrade_app_start(uint32_t image_size, const firmware_upgrade_io_t *p_io);
+void firmware_upgrade_app_init(const firmware_upgrade_lock_t *p_lock);
+/* Start verifies the VCP2 header before touching QSPI. The source starts at byte 0. */
+platform_err_t firmware_upgrade_app_start(uint32_t                         package_size,
+                                          const firmware_upgrade_io_t     *p_io,
+                                          firmware_upgrade_package_info_t *p_info);
 /* The optional CRC output is written only when verification succeeds. */
 firmware_upgrade_progress_t firmware_upgrade_app_poll(uint32_t *p_verified_crc32);
 void                        firmware_upgrade_app_cancel(void);

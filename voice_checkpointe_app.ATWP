@@ -205,7 +205,7 @@
             <ParametersGroup>
                 <ParametersSub name="TaskName" value="start_test_tasks"/>
                 <ParametersSub name="TaskPriority" value="0"/>
-                <ParametersSub name="TaskStackSize" value="512"/>
+                <ParametersSub name="TaskStackSize" value="1536"/>
                 <ParametersSub name="TaskEntryFunction" value="start_or_test_f"/>
                 <ParametersSub name="TaskCodeGenerationOption" value="Default"/>
                 <ParametersSub name="TaskParameters" value="NULL"/>

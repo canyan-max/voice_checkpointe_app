@@ -75,18 +75,20 @@
 
 /* private user code ---------------------------------------------------------*/
 /* add user code begin 0 */
-void wk_system_clock_config(void)
-{
+static void boot_is_enable_ldo(void) {
+    if (PWC_LDO_OUTPUT_1V1 != PWC->ldoov_bit.ldoovsel) {
+      pwc_ldo_output_voltage_set(PWC_LDO_OUTPUT_1V1);
+    }
+}
+
+void wk_system_clock_config(void) {
   /* reset crm */
   crm_reset();
   /* enable pwc periph clock */
   crm_periph_clock_enable(CRM_PWC_PERIPH_CLOCK, TRUE);
   /* config ldo voltage */
   /* Boot may already have set this voltage. */
-  if (PWC_LDO_OUTPUT_1V1 != PWC->ldoov_bit.ldoovsel)
-  {
-    pwc_ldo_output_voltage_set(PWC_LDO_OUTPUT_1V1);
-  }
+  boot_is_enable_ldo();
 
   /* set the flash clock divider */
   flash_clock_divider_set(FLASH_CLOCK_DIV_2);
@@ -208,44 +210,44 @@ int main(void)
   /* init dma1 channel1 */
   wk_dma1_channel1_init();
   /* config dma channel transfer parameter */
-  /* user need to modify define values DMAx_CHANNELy_XXX_BASE_ADDR 
+  /* user need to modify define values DMAx_CHANNELy_XXX_BASE_ADDR
      and DMAx_CHANNELy_BUFFER_SIZE in at32xxx_wk_config.h */
-  wk_dma_channel_config(DMA1_CHANNEL1, 
-                        (uint32_t)&USART2->dt, 
-                        DMA1_CHANNEL1_MEMORY_BASE_ADDR, 
+  wk_dma_channel_config(DMA1_CHANNEL1,
+                        (uint32_t)&USART2->dt,
+                        DMA1_CHANNEL1_MEMORY_BASE_ADDR,
                         DMA1_CHANNEL1_BUFFER_SIZE);
   dma_channel_enable(DMA1_CHANNEL1, TRUE);
 
   /* init dma1 channel2 */
   wk_dma1_channel2_init();
   /* config dma channel transfer parameter */
-  /* user need to modify define values DMAx_CHANNELy_XXX_BASE_ADDR 
+  /* user need to modify define values DMAx_CHANNELy_XXX_BASE_ADDR
      and DMAx_CHANNELy_BUFFER_SIZE in at32xxx_wk_config.h */
-  wk_dma_channel_config(DMA1_CHANNEL2, 
-                        (uint32_t)&USART1->dt, 
-                        DMA1_CHANNEL2_MEMORY_BASE_ADDR, 
+  wk_dma_channel_config(DMA1_CHANNEL2,
+                        (uint32_t)&USART1->dt,
+                        DMA1_CHANNEL2_MEMORY_BASE_ADDR,
                         DMA1_CHANNEL2_BUFFER_SIZE);
   dma_channel_enable(DMA1_CHANNEL2, TRUE);
 
   /* init dma1 channel3 */
   wk_dma1_channel3_init();
   /* config dma channel transfer parameter */
-  /* user need to modify define values DMAx_CHANNELy_XXX_BASE_ADDR 
+  /* user need to modify define values DMAx_CHANNELy_XXX_BASE_ADDR
      and DMAx_CHANNELy_BUFFER_SIZE in at32xxx_wk_config.h */
-  wk_dma_channel_config(DMA1_CHANNEL3, 
-                        (uint32_t)&USART3->dt, 
-                        DMA1_CHANNEL3_MEMORY_BASE_ADDR, 
+  wk_dma_channel_config(DMA1_CHANNEL3,
+                        (uint32_t)&USART3->dt,
+                        DMA1_CHANNEL3_MEMORY_BASE_ADDR,
                         DMA1_CHANNEL3_BUFFER_SIZE);
   dma_channel_enable(DMA1_CHANNEL3, TRUE);
 
   /* init edma stream1 */
   wk_edma_stream1_init();
   /* config edma stream transfer parameter */
-  /* user need to modify define values EDMA_STREAMx_XXX_BASE_ADDR 
+  /* user need to modify define values EDMA_STREAMx_XXX_BASE_ADDR
      and EDMA_STREAMx_BUFFER_SIZE in at32xxx_wk_config.h */
-  wk_edma_stream_config(EDMA_STREAM1, 
-                        (uint32_t)&SPI1->dt, 
-                        EDMA_STREAM1_MEMORY0_BASE_ADDR, 
+  wk_edma_stream_config(EDMA_STREAM1,
+                        (uint32_t)&SPI1->dt,
+                        EDMA_STREAM1_MEMORY0_BASE_ADDR,
                         EDMA_STREAM1_BUFFER_SIZE);
   /* enable stream */
   edma_stream_enable(EDMA_STREAM1, TRUE);

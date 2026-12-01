@@ -8,13 +8,29 @@
  */
 
 /* includes -------------------------------------------------------------------------------------*/
+#include <string.h>
 #include "firmware_upgrade_app.h"
+#include "board_ota_public_key.h"
 #include "firmware_staging_service.h"
+#include "monocypher-ed25519.h"
 #include "plat_log.h"
+#include "tinycrypt/constants.h"
+#include "tinycrypt/sha256.h"
 /* define   -------------------------------------------------------------------------------------*/
 
 #define FIRMWARE_UPGRADE_BLOCK_BYTES (512U)
 #define FIRMWARE_UPGRADE_FLASH_TIMEOUT_MS (500U)
+#define FIRMWARE_UPGRADE_MAGIC_VCP2 (0x32504356U)
+#define FIRMWARE_UPGRADE_TYPE_APP (1U)
+#define FIRMWARE_UPGRADE_VERSION_OFFSET (4U)
+#define FIRMWARE_UPGRADE_TYPE_OFFSET (8U)
+#define FIRMWARE_UPGRADE_SIZE_OFFSET (12U)
+#define FIRMWARE_UPGRADE_DIGEST_OFFSET (16U)
+#define FIRMWARE_UPGRADE_SIGNATURE_OFFSET (FIRMWARE_UPGRADE_DIGEST_OFFSET + TC_SHA256_DIGEST_SIZE)
+#define FIRMWARE_UPGRADE_SIGNATURE_BYTES (64U)
+#define FIRMWARE_UPGRADE_HEADER_BYTES                                                             \
+    (FIRMWARE_UPGRADE_SIGNATURE_OFFSET + FIRMWARE_UPGRADE_SIGNATURE_BYTES)
+#define FIRMWARE_UPGRADE_MIN_IMAGE_BYTES (10U)
 
 /* typedef --------------------------------------------------------------------------------------*/
 
@@ -29,22 +45,30 @@ typedef enum FIRMWARE_UPGRADE_STAGE_T {
 } firmware_upgrade_stage_t;
 
 typedef struct FIRMWARE_UPGRADE_SESSION_T {
-    firmware_upgrade_io_t    io;
-    firmware_upgrade_stage_t stage;
-    uint32_t                 image_size;
-    uint32_t                 offset;
-    uint32_t                 source_crc;
-    uint32_t                 flash_crc;
+    firmware_upgrade_io_t         io;
+    firmware_upgrade_stage_t      stage;
+    uint32_t                      image_size;
+    uint32_t                      offset;
+    uint32_t                      flash_crc;
+    struct tc_sha256_state_struct sha256;
+    uint8_t                       expected_digest[TC_SHA256_DIGEST_SIZE];
 } firmware_upgrade_session_t;
 
 /* variables ------------------------------------------------------------------------------------*/
 
 static firmware_upgrade_lock_t    s_lock;
 static firmware_upgrade_session_t s_session;
+static const uint8_t              s_public_key[] = BOARD_OTA_PUBLIC_KEY_BYTES;
+_Static_assert(sizeof(s_public_key) == 32U, "Ed25519 public key must be 32 bytes");
 /* Owned by this session; reused for source data and QSPI verification. */
 static uint8_t s_block[FIRMWARE_UPGRADE_BLOCK_BYTES];
 
 /* private  functions  --------------------------------------------------------------------------*/
+
+static uint32_t firmware_upgrade_read_u32_le(const uint8_t *p_data) {
+    return (uint32_t)p_data[0U] | ((uint32_t)p_data[1U] << 8U) | ((uint32_t)p_data[2U] << 16U) |
+           ((uint32_t)p_data[3U] << 24U);
+}
 
 static uint32_t firmware_upgrade_crc32(uint32_t crc, const uint8_t *p_data, uint32_t size) {
     for (uint32_t i = 0U; i < size; ++i) {
@@ -70,10 +94,29 @@ static firmware_upgrade_progress_t firmware_upgrade_fail(const char *p_area, pla
 static firmware_upgrade_progress_t firmware_upgrade_read_source(uint32_t size) {
     const platform_err_t ret = s_session.io.pf_read(s_session.io.p_context, s_block, size);
     if (PLATFORM_ERR_OK == ret) {
-        s_session.source_crc = firmware_upgrade_crc32(s_session.source_crc, s_block, size);
-        s_session.stage      = FIRMWARE_UPGRADE_WRITE_IMAGE;
+        s_session.stage = FIRMWARE_UPGRADE_WRITE_IMAGE;
     } else if (PLATFORM_ERR_BUSY != ret) {
         return firmware_upgrade_fail("source", ret);
+    }
+    return FIRMWARE_UPGRADE_PROGRESS_WORKING;
+}
+
+static firmware_upgrade_progress_t firmware_upgrade_verify_readback(uint32_t size) {
+    if (TC_CRYPTO_SUCCESS != tc_sha256_update(&s_session.sha256, s_block, size)) {
+        return firmware_upgrade_fail("SHA-256 update", PLATFORM_ERR_HW);
+    }
+    s_session.flash_crc = firmware_upgrade_crc32(s_session.flash_crc, s_block, size);
+    s_session.offset += size;
+    if (s_session.offset == s_session.image_size) {
+        uint8_t digest[TC_SHA256_DIGEST_SIZE] = {0};
+        if (TC_CRYPTO_SUCCESS != tc_sha256_final(digest, &s_session.sha256)) {
+            return firmware_upgrade_fail("SHA-256 final", PLATFORM_ERR_HW);
+        }
+        if (0 != memcmp(digest, s_session.expected_digest, sizeof(digest))) {
+            plat_log_w("Firmware upgrade SHA-256 mismatch: staged image does not match signature");
+            return firmware_upgrade_complete(FIRMWARE_UPGRADE_PROGRESS_FAILED);
+        }
+        s_session.stage = FIRMWARE_UPGRADE_PUBLISH;
     }
     return FIRMWARE_UPGRADE_PROGRESS_WORKING;
 }
@@ -131,18 +174,7 @@ static firmware_upgrade_progress_t firmware_upgrade_process_flash(uint32_t size)
             }
             break;
         case FIRMWARE_UPGRADE_VERIFY_IMAGE:
-            s_session.flash_crc = firmware_upgrade_crc32(s_session.flash_crc, s_block, size);
-            s_session.offset += size;
-            if (s_session.offset == s_session.image_size) {
-                if (s_session.source_crc != s_session.flash_crc) {
-                    plat_log_w("Firmware upgrade CRC mismatch: source=%08lX qspi=%08lX",
-                               (unsigned long)(s_session.source_crc ^ UINT32_MAX),
-                               (unsigned long)(s_session.flash_crc ^ UINT32_MAX));
-                    return firmware_upgrade_complete(FIRMWARE_UPGRADE_PROGRESS_FAILED);
-                }
-                s_session.stage = FIRMWARE_UPGRADE_PUBLISH;
-            }
-            break;
+            return firmware_upgrade_verify_readback(size);
         case FIRMWARE_UPGRADE_PUBLISH:
             return firmware_upgrade_complete(FIRMWARE_UPGRADE_PROGRESS_DONE);
         default:
@@ -159,27 +191,59 @@ void firmware_upgrade_app_init(const firmware_upgrade_lock_t *p_lock) {
     }
 }
 
-uint32_t firmware_upgrade_app_capacity(void) {
-    return firmware_staging_capacity();
-}
-
-platform_err_t firmware_upgrade_app_start(uint32_t image_size, const firmware_upgrade_io_t *p_io) {
+platform_err_t firmware_upgrade_app_start(uint32_t                         package_size,
+                                          const firmware_upgrade_io_t     *p_io,
+                                          firmware_upgrade_package_info_t *p_info) {
     if (FIRMWARE_UPGRADE_IDLE != s_session.stage) {
         return PLATFORM_ERR_BUSY;
     }
-    if (NULL == p_io || NULL == p_io->pf_read || image_size <= 8U ||
-        image_size > firmware_upgrade_app_capacity()) {
+    if (NULL == p_io || NULL == p_io->pf_read || NULL == p_info) {
         return PLATFORM_ERR_PARAM;
     }
     if (NULL == s_lock.pf_try_lock || NULL == s_lock.pf_unlock) {
         return PLATFORM_ERR_HW;
     }
+    if (package_size < FIRMWARE_UPGRADE_HEADER_BYTES + FIRMWARE_UPGRADE_MIN_IMAGE_BYTES ||
+        package_size - FIRMWARE_UPGRADE_HEADER_BYTES > firmware_staging_capacity()) {
+        plat_log_w("Firmware upgrade invalid package size: bytes=%lu", (unsigned long)package_size);
+        return PLATFORM_ERR_PARAM;
+    }
+
+    plat_log_i("Firmware upgrade VCP2 reading header");
+    uint8_t              header[FIRMWARE_UPGRADE_HEADER_BYTES] = {0};
+    const platform_err_t ret = p_io->pf_read(p_io->p_context, header, sizeof(header));
+    if (PLATFORM_ERR_OK != ret) {
+        return ret;
+    }
+    const uint32_t magic      = firmware_upgrade_read_u32_le(header);
+    const uint32_t image_type = firmware_upgrade_read_u32_le(&header[FIRMWARE_UPGRADE_TYPE_OFFSET]);
+    const uint32_t image_size = firmware_upgrade_read_u32_le(&header[FIRMWARE_UPGRADE_SIZE_OFFSET]);
+    if (FIRMWARE_UPGRADE_MAGIC_VCP2 != magic || FIRMWARE_UPGRADE_TYPE_APP != image_type ||
+        package_size - FIRMWARE_UPGRADE_HEADER_BYTES != image_size) {
+        plat_log_w("Firmware upgrade invalid VCP2 header: magic=%08lX type=%lu image_bytes=%lu",
+                   (unsigned long)magic, (unsigned long)image_type, (unsigned long)image_size);
+        return PLATFORM_ERR_PARAM;
+    }
+    plat_log_i("Firmware upgrade VCP2 verifying signature");
+    if (0 != crypto_ed25519_check(&header[FIRMWARE_UPGRADE_SIGNATURE_OFFSET], s_public_key, header,
+                                  FIRMWARE_UPGRADE_SIGNATURE_OFFSET)) {
+        plat_log_w("Firmware upgrade VCP2 signature rejected");
+        return PLATFORM_ERR_PARAM;
+    }
+    plat_log_i("Firmware upgrade VCP2 signature accepted");
+    if (TC_CRYPTO_SUCCESS != tc_sha256_init(&s_session.sha256)) {
+        return PLATFORM_ERR_HW;
+    }
+
+    p_info->version      = firmware_upgrade_read_u32_le(&header[FIRMWARE_UPGRADE_VERSION_OFFSET]);
+    p_info->image_size   = image_size;
     s_session.io         = *p_io;
     s_session.image_size = image_size;
     s_session.offset     = 0U;
-    s_session.source_crc = UINT32_MAX;
     s_session.flash_crc  = UINT32_MAX;
-    s_session.stage      = FIRMWARE_UPGRADE_ERASE_METADATA;
+    memcpy(s_session.expected_digest, &header[FIRMWARE_UPGRADE_DIGEST_OFFSET],
+           sizeof(s_session.expected_digest));
+    s_session.stage = FIRMWARE_UPGRADE_ERASE_METADATA;
     return PLATFORM_ERR_OK;
 }
 

@@ -124,6 +124,8 @@ void usb_upgrade_port_request(void) {
 
     s_started_ms                                       = plat_tick_get_ms();
     fatfs_disk.is_initialized[USB_UPGRADE_DRIVE_INDEX] = 0U;
+    plat_log_i("USB_OTA SW2: mounting drive, stack_free=%lu words",
+               (unsigned long)uxTaskGetStackHighWaterMark(NULL));
     /* FatFs registers the object even if immediate mounting fails. */
     s_mounted   = 1U;
     FRESULT ret = f_mount(&s_fs, USB_UPGRADE_DRIVE, 1U);
@@ -131,29 +133,31 @@ void usb_upgrade_port_request(void) {
         usb_upgrade_port_finish("mount", (unsigned int)ret);
         return;
     }
+    plat_log_i("USB_OTA opening UPDATE.BIN");
     ret = f_open(&s_file, USB_UPGRADE_IMAGE_PATH, FA_READ);
     if (FR_OK != ret) {
         usb_upgrade_port_finish("open UPDATE.BIN", (unsigned int)ret);
         return;
     }
-    s_file_open             = 1U;
-    const FSIZE_t  size     = f_size(&s_file);
-    const uint32_t capacity = firmware_upgrade_app_capacity();
-    if (0U == size || size > capacity) {
-        plat_log_w("USB_OTA invalid size: bytes=%lu max=%lu", (unsigned long)size,
-                   (unsigned long)capacity);
+    s_file_open        = 1U;
+    const FSIZE_t size = f_size(&s_file);
+    if (size != (uint32_t)size) {
         usb_upgrade_port_finish("size", 0U);
         return;
     }
 
-    const platform_err_t start_ret = firmware_upgrade_app_start((uint32_t)size, &s_io);
+    firmware_upgrade_package_info_t info = {0};
+    const platform_err_t start_ret       = firmware_upgrade_app_start((uint32_t)size, &s_io, &info);
     if (PLATFORM_ERR_OK != start_ret) {
         usb_upgrade_port_finish("start", (unsigned int)start_ret);
         return;
     }
-    s_size   = (uint32_t)size;
+    s_size   = info.image_size;
     s_active = 1U;
-    plat_log_i("USB_OTA staging UPDATE.BIN: bytes=%lu", (unsigned long)s_size);
+    plat_log_i("USB_OTA staging UPDATE.BIN: version=%lu.%lu.%lu bytes=%lu stack_free=%lu words",
+               (unsigned long)(info.version >> 16U), (unsigned long)((info.version >> 8U) & 0xFFU),
+               (unsigned long)(info.version & 0xFFU), (unsigned long)s_size,
+               (unsigned long)uxTaskGetStackHighWaterMark(NULL));
 }
 
 void usb_upgrade_port_poll(void) {
