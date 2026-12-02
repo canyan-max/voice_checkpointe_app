@@ -20,6 +20,10 @@ platform_err_t sd_card_presence_app_get(uint8_t *p_present);
  * generation, so reinsertion cannot make an old file/session valid again. */
 platform_err_t sd_card_presence_app_snapshot_get(uint8_t *p_present,
                                                 uint32_t *p_generation);
+/* Task-only, nonblocking claim for one SD volume session. The successful
+ * caller releases it after all file and volume cleanup, even on error. */
+uint8_t sd_card_presence_app_slot_try_acquire(void);
+void sd_card_presence_app_slot_release(void);
 
 #ifdef __cplusplus
 }

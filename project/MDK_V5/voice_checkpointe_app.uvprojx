@@ -613,6 +613,11 @@
               <FilePath>../src/usb_upgrade_port.c</FilePath>
             </File>
             <File>
+              <FileName>tf_upgrade_port.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../src/tf_upgrade_port.c</FilePath>
+            </File>
+            <File>
               <FileName>usb_upgrade_port.h</FileName>
               <FileType>5</FileType>
               <FilePath>../inc/usb_upgrade_port.h</FilePath>

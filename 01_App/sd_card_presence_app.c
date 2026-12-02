@@ -13,6 +13,8 @@ static uint8_t read_failed;
 static uint8_t published_known;
 static uint8_t published_present;
 static uint32_t published_generation;
+/* Serialize whole FatFs sessions, including mount and unmount. */
+static uint8_t s_slot_owned;
 
 platform_err_t sd_card_presence_app_init(void)
 {
@@ -21,6 +23,7 @@ platform_err_t sd_card_presence_app_init(void)
     published_known = 0U;
     published_present = 0U;
     published_generation = 0U;
+    s_slot_owned = 0U;
     taskEXIT_CRITICAL();
     return sd_card_presence_service_init(&card_presence);
 }
@@ -93,4 +96,21 @@ platform_err_t sd_card_presence_app_snapshot_get(uint8_t *p_present,
     *p_present = present;
     *p_generation = generation;
     return PLATFORM_ERR_OK;
+}
+
+uint8_t sd_card_presence_app_slot_try_acquire(void) {
+    uint8_t acquired = 0U;
+    taskENTER_CRITICAL();
+    if (0U == s_slot_owned) {
+        s_slot_owned = 1U;
+        acquired = 1U;
+    }
+    taskEXIT_CRITICAL();
+    return acquired;
+}
+
+void sd_card_presence_app_slot_release(void) {
+    taskENTER_CRITICAL();
+    s_slot_owned = 0U;
+    taskEXIT_CRITICAL();
 }

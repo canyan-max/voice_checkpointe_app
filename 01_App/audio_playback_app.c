@@ -273,6 +273,13 @@ static audio_data_status_t audio_app_fatfs_open(void *p_context)
     result = f_mount(&p_source->filesystem, _T("0:"), 1U);
     if(FR_OK != result)
     {
+        /* Immediate mount can register the object even if media initialization fails. */
+        const FRESULT unmount_result = f_mount(NULL, _T("0:"), 0U);
+        p_source->is_mounted = (uint8_t)(FR_OK != unmount_result);
+        if (FR_OK != unmount_result) {
+            plat_log_e("Audio SD unmount after mount failure ret=%u",
+                       (unsigned int)unmount_result);
+        }
         return AUDIO_DATA_STATUS_IO;
     }
     p_source->is_mounted = 1U;
@@ -1168,8 +1175,16 @@ static void audio_app_decoder_task(void *p_parameter)
         stopped = (uint8_t)((0U != audio_app_decoder_is_cancelled()) ||
                   ((0U != uses_sd) &&
                    (0U == audio_app_sd_session_valid(command.sd_generation))));
+        uint8_t has_sd_slot = 0U;
         status = MP3_DECODER_SERVICE_STATUS_OK;
-        if(0U == stopped)
+        if (0U == stopped && 0U != uses_sd) {
+            has_sd_slot = sd_card_presence_app_slot_try_acquire();
+            if (0U == has_sd_slot) {
+                plat_log_w("Audio SD card busy; TF upgrade owns the slot");
+                status = MP3_DECODER_SERVICE_STATUS_IO;
+            }
+        }
+        if(0U == stopped && MP3_DECODER_SERVICE_STATUS_OK == status)
         {
             if((0U != uses_sd) && (NULL != command.source.p_context))
             {
@@ -1244,6 +1259,9 @@ static void audio_app_decoder_task(void *p_parameter)
         }
         /* Only the decoder closes its file, before publishing completion. */
         mp3_decoder_service_stop(&audio_app_decoder_service);
+        if (0U != has_sd_slot) {
+            sd_card_presence_app_slot_release();
+        }
         taskENTER_CRITICAL();
         audio_app_decoder_last_status = status;
         audio_app_decoder_finished_session = command.session_id;

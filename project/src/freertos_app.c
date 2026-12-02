@@ -29,7 +29,8 @@
 #include "proto_checkpoint.h"
 #include "semphr.h"
 #include "firmware_upgrade_app.h"
-#include "usb_upgrade_port.h"
+/* #include "usb_upgrade_port.h" */
+#include "tf_upgrade_port.h"
 /* add user code end private includes */
 
 /* private typedef -----------------------------------------------------------*/
@@ -548,6 +549,7 @@ void start_or_test_f(void *pvParameters)
 
   /* add user code begin start_or_test_f 2 */
   log_ret = plat_log_init();
+  plat_log_e("NEWSAPP");
   gpio_irq_test_init();
   p_qspi_lock = xSemaphoreCreateMutexStatic(&s_qspi_lock_storage);
   if (NULL == p_qspi_lock)
@@ -567,7 +569,7 @@ void start_or_test_f(void *pvParameters)
   plat_log_i("TF_CD_TEST app init ret=%d, debounce=50 ms",
              (int)sd_card_presence_app_init());
   sd_card_presence_app_poll();
-  plat_log_i("USB_OTA enabled: FAT32 UPDATE.BIN -> QSPI, SW2=start");
+  plat_log_i("TF_OTA enabled: FAT32 UPDATE.BIN -> QSPI, SW2=start");
   plat_log_i("Audio MP3 application start, log_init=%d", (int32_t)log_ret);
   volume_ret = audio_volume_service_init(&volume_service,
                                          START_TEST_I2C_TIMEOUT_MS);
@@ -662,7 +664,8 @@ void start_or_test_f(void *pvParameters)
   /* add user code begin start_or_test_f 1 */
     gpio_irq_test_poll();
     sd_card_presence_app_poll();
-    usb_upgrade_port_poll();
+    /* usb_upgrade_port_poll(); */
+    tf_upgrade_port_poll();
 
     now_ms = plat_tick_get_ms();
     for(button_index = 0U;
@@ -724,7 +727,8 @@ void start_or_test_f(void *pvParameters)
 
       if(0U == button_index)
       {
-        usb_upgrade_port_request();
+        /* usb_upgrade_port_request(); */
+        tf_upgrade_port_request();
       }
       else
       {
@@ -773,7 +777,8 @@ void start_or_test_f(void *pvParameters)
       }
     }
 
-    vTaskDelay(usb_upgrade_port_is_active() ? 1U : pdMS_TO_TICKS(START_TEST_KEY_POLL_MS));
+    /* vTaskDelay(usb_upgrade_port_is_active() ? 1U : pdMS_TO_TICKS(START_TEST_KEY_POLL_MS)); */
+    vTaskDelay(tf_upgrade_port_is_active() ? 1U : pdMS_TO_TICKS(START_TEST_KEY_POLL_MS));
 
   /* add user code end start_or_test_f 1 */
   }
