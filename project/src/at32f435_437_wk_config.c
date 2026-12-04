@@ -84,99 +84,97 @@
   * @param  none
   * @retval none
   */
-//void wk_system_clock_config(void)
-//{
-//  /* reset crm */
-//  crm_reset();
-//  /* enable pwc periph clock */
-//  crm_periph_clock_enable(CRM_PWC_PERIPH_CLOCK, TRUE);
-//  /* config ldo voltage */
-//  /* Boot may already have set this voltage. */
-//  if (PWC_LDO_OUTPUT_1V1 != PWC->ldoov_bit.ldoovsel)
-//  {
-//    pwc_ldo_output_voltage_set(PWC_LDO_OUTPUT_1V1);
-//  }
+void wk_system_clock_config(void)
+{
+  /* reset crm */
+  crm_reset();
 
-//  /* set the flash clock divider */
-//  flash_clock_divider_set(FLASH_CLOCK_DIV_2);
+  /* enable pwc periph clock */
+  crm_periph_clock_enable(CRM_PWC_PERIPH_CLOCK, TRUE);
 
-//  /* enable battery powered domain access */
-//  pwc_battery_powered_domain_access(TRUE);
+  /* config ldo voltage */
+  pwc_ldo_output_voltage_set(PWC_LDO_OUTPUT_1V1);
+ 
+  /* set the flash clock divider */
+  flash_clock_divider_set(FLASH_CLOCK_DIV_2);
 
-//  /* check lext enabled or not */
-//  if(crm_flag_get(CRM_LEXT_STABLE_FLAG) == RESET)
-//  {
-//    crm_clock_source_enable(CRM_CLOCK_SOURCE_LEXT, TRUE);
-//    while(crm_flag_get(CRM_LEXT_STABLE_FLAG) == RESET)
-//    {
-//    }
-//  }
-//  /* disable battery powered domain access */
-//  pwc_battery_powered_domain_access(FALSE);
-//  /* disable pwc periph clock */
-//  crm_periph_clock_enable(CRM_PWC_PERIPH_CLOCK, FALSE);
+  /* enable battery powered domain access */
+  pwc_battery_powered_domain_access(TRUE);
 
-//  /* enable lick */
-//  crm_clock_source_enable(CRM_CLOCK_SOURCE_LICK, TRUE);
+  /* check lext enabled or not */
+  if(crm_flag_get(CRM_LEXT_STABLE_FLAG) == RESET)
+  {
+    crm_clock_source_enable(CRM_CLOCK_SOURCE_LEXT, TRUE);
+    while(crm_flag_get(CRM_LEXT_STABLE_FLAG) == RESET)
+    {
+    }
+  }
+  /* disable battery powered domain access */
+  pwc_battery_powered_domain_access(FALSE);
+  /* disable pwc periph clock */
+  crm_periph_clock_enable(CRM_PWC_PERIPH_CLOCK, FALSE);
 
-//  /* wait till lick is ready */
-//  while(crm_flag_get(CRM_LICK_STABLE_FLAG) != SET)
-//  {
-//  }
+  /* enable lick */
+  crm_clock_source_enable(CRM_CLOCK_SOURCE_LICK, TRUE);
 
-//  /* enable hext */
-//  crm_clock_source_enable(CRM_CLOCK_SOURCE_HEXT, TRUE);
+  /* wait till lick is ready */
+  while(crm_flag_get(CRM_LICK_STABLE_FLAG) != SET)
+  {
+  }
 
-//  /* wait till hext is ready */
-//  while(crm_hext_stable_wait() == ERROR)
-//  {
-//  }
+  /* enable hext */
+  crm_clock_source_enable(CRM_CLOCK_SOURCE_HEXT, TRUE);
 
-//  /* enable hick */
-//  crm_clock_source_enable(CRM_CLOCK_SOURCE_HICK, TRUE);
+  /* wait till hext is ready */
+  while(crm_hext_stable_wait() == ERROR)
+  {
+  }
 
-//  /* wait till hick is ready */
-//  while(crm_flag_get(CRM_HICK_STABLE_FLAG) != SET)
-//  {
-//  }
+  /* enable hick */
+  crm_clock_source_enable(CRM_CLOCK_SOURCE_HICK, TRUE);
 
-//  /* config pll clock resource */
-//  crm_pll_config(CRM_PLL_SOURCE_HEXT, 144, 1, CRM_PLL_FR_8);
+  /* wait till hick is ready */
+  while(crm_flag_get(CRM_HICK_STABLE_FLAG) != SET)
+  {
+  }
 
-//  /* enable pll */
-//  crm_clock_source_enable(CRM_CLOCK_SOURCE_PLL, TRUE);
+  /* config pll clock resource */
+  crm_pll_config(CRM_PLL_SOURCE_HEXT, 144, 1, CRM_PLL_FR_8);
 
-//  /* wait till pll is ready */
-//  while(crm_flag_get(CRM_PLL_STABLE_FLAG) != SET)
-//  {
-//  }
+  /* enable pll */
+  crm_clock_source_enable(CRM_CLOCK_SOURCE_PLL, TRUE);
 
-//  /* config ahbclk */
-//  crm_ahb_div_set(CRM_AHB_DIV_1);
+  /* wait till pll is ready */
+  while(crm_flag_get(CRM_PLL_STABLE_FLAG) != SET)
+  {
+  }
 
-//  /* config apb2clk, the maximum frequency of APB2 clock is 144 MHz  */
-//  crm_apb2_div_set(CRM_APB2_DIV_2);
+  /* config ahbclk */
+  crm_ahb_div_set(CRM_AHB_DIV_1);
 
-//  /* config apb1clk, the maximum frequency of APB1 clock is 144 MHz  */
-//  crm_apb1_div_set(CRM_APB1_DIV_2);
+  /* config apb2clk, the maximum frequency of APB2 clock is 144 MHz  */
+  crm_apb2_div_set(CRM_APB2_DIV_2);
 
-//  /* enable auto step mode */
-//  crm_auto_step_mode_enable(TRUE);
+  /* config apb1clk, the maximum frequency of APB1 clock is 144 MHz  */
+  crm_apb1_div_set(CRM_APB1_DIV_2);
 
-//  /* select pll as system clock source */
-//  crm_sysclk_switch(CRM_SCLK_PLL);
+  /* enable auto step mode */
+  crm_auto_step_mode_enable(TRUE);
 
-//  /* wait till pll is used as system clock source */
-//  while(crm_sysclk_switch_status_get() != CRM_SCLK_PLL)
-//  {
-//  }
+  /* select pll as system clock source */
+  crm_sysclk_switch(CRM_SCLK_PLL);
 
-//  /* disable auto step mode */
-//  crm_auto_step_mode_enable(FALSE);
+  /* wait till pll is used as system clock source */
+  while(crm_sysclk_switch_status_get() != CRM_SCLK_PLL)
+  {
+  }
 
-//  /* update system_core_clock global variable */
-//  system_core_clock_update();
-//}
+  /* disable auto step mode */
+  crm_auto_step_mode_enable(FALSE);
+
+  /* update system_core_clock global variable */
+  system_core_clock_update();
+}
 
 /**
   * @brief  config periph clock
@@ -227,6 +225,9 @@ void wk_periph_clock_config(void)
   /* enable usart3 periph clock */
   crm_periph_clock_enable(CRM_USART3_PERIPH_CLOCK, TRUE);
 
+  /* enable uart4 periph clock */
+  crm_periph_clock_enable(CRM_UART4_PERIPH_CLOCK, TRUE);
+
   /* enable uart5 periph clock */
   crm_periph_clock_enable(CRM_UART5_PERIPH_CLOCK, TRUE);
 
@@ -271,9 +272,11 @@ void wk_nvic_config(void)
   nvic_irq_enable(USART2_IRQn, 5, 0);
   nvic_irq_enable(USART3_IRQn, 5, 0);
   nvic_irq_enable(EXINT15_10_IRQn, 5, 0);
+  nvic_irq_enable(UART4_IRQn, 5, 0);
   nvic_irq_enable(DMA1_Channel1_IRQn, 5, 0);
   nvic_irq_enable(DMA1_Channel2_IRQn, 5, 0);
   nvic_irq_enable(DMA1_Channel3_IRQn, 5, 0);
+  nvic_irq_enable(DMA1_Channel4_IRQn, 5, 0);
   nvic_irq_enable(OTGFS2_IRQn, 5, 0);
   nvic_irq_enable(TMR20_OVF_IRQn, 0, 0);
 }

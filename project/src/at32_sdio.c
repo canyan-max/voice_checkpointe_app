@@ -42,6 +42,14 @@
 
 /* private define ------------------------------------------------------------*/
 /* add user code begin private define */
+#define SDIO_SW_CMD_TIMEOUT_MS (100U)
+#define SDIO_SW_RX_TIMEOUT_MS (500U)
+/* A second bound still expires if the millisecond tick stops. */
+#define SDIO_SW_CMD_POLL_LIMIT (0x00400000U)
+#define SDIO_SW_RX_POLL_LIMIT (0x01000000U)
+#define SDIO_CMD_RESPONSE_FLAGS (SDIO_CMDFAIL_FLAG | SDIO_CMDTIMEOUT_FLAG | SDIO_CMDRSPCMPL_FLAG)
+#define SDIO_RX_ERROR_FLAGS \
+    (SDIO_DTFAIL_FLAG | SDIO_DTTIMEOUT_FLAG | SDIO_RXERRO_FLAG | SDIO_SBITERR_FLAG)
 
 /* add user code end private define */
 
@@ -97,6 +105,79 @@ uint8_t convert_from_bytes_to_power_of_two(uint16_t number_of_bytes);
 sd_error_status_type sdio_data_command_flag_service(sdio_command_struct_type *sdio_cmd_init_t, uint32_t timeout);
 
 /* add user code begin 1 */
+static uint32_t sdio_wait_command(uint32_t flags) {
+    const uint32_t start_ms = wk_timebase_get();
+    for (uint32_t remaining = SDIO_SW_CMD_POLL_LIMIT; 0U != remaining; --remaining) {
+        const uint32_t status = SDIOx->sts & flags;
+        if (0U != status) {
+            return status;
+        }
+        if ((uint32_t)(wk_timebase_get() - start_ms) >= SDIO_SW_CMD_TIMEOUT_MS) {
+            break;
+        }
+    }
+    sdio_command_state_machine_enable(SDIOx, FALSE);
+    sdio_flag_clear(SDIOx, SDIO_CMDCMPL_FLAG | SDIO_CMD_RESPONSE_FLAGS);
+    return 0U;
+}
+
+static void sdio_abort_receive(void) {
+    sdio_data_state_machine_enable(SDIOx, FALSE);
+#if SDIO_DMA_ENABLE
+    sdio_dma_enable(SDIOx, FALSE);
+#endif
+    sdio_flag_clear(SDIOx, SDIO_STATIC_FLAGS);
+}
+
+static sd_error_status_type sdio_receive_poll(uint8_t *p_data, uint32_t length, uint32_t done_flag) {
+    if (NULL == p_data || 0U == length || 0U != (length % sizeof(uint32_t))) {
+        return SD_INVALID_PARAMETER;
+    }
+
+    const uint32_t start_ms = wk_timebase_get();
+    for (uint32_t remaining = SDIO_SW_RX_POLL_LIMIT; 0U != remaining; --remaining) {
+        const uint32_t status = SDIOx->sts;
+        if (0U != (status & SDIO_RX_ERROR_FLAGS)) {
+            if (0U != (status & SDIO_DTTIMEOUT_FLAG)) {
+                return SD_DATA_TIMEOUT;
+            }
+            if (0U != (status & SDIO_DTFAIL_FLAG)) {
+                return SD_DATA_FAIL;
+            }
+            if (0U != (status & SDIO_RXERRO_FLAG)) {
+                return SD_RX_OVERRUN;
+            }
+            return SD_START_BIT_ERR;
+        }
+
+        if (0U != (status & SDIO_RXBUF_FLAG)) {
+            /* Read half-full bursts; also drain trailing words after completion. */
+            const uint32_t words = (0U != (status & SDIO_RXBUFH_FLAG)) ? 8U : 1U;
+            const uint32_t bytes = words * sizeof(uint32_t);
+            if (length < bytes) {
+                return SD_BLK_LEN_ERR;
+            }
+            for (uint32_t i = 0U; i < words; ++i) {
+                const uint32_t word = SDIOx->buf;
+                memcpy(p_data, &word, sizeof(word));
+                p_data += sizeof(word);
+            }
+            length -= bytes;
+            continue;
+        }
+
+        if (0U != (status & done_flag)) {
+            return (0U == length) ? SD_OK : SD_BLK_LEN_ERR;
+        }
+
+        /* Check the time only while waiting; draining is bounded by length. */
+        if ((uint32_t)(wk_timebase_get() - start_ms) >= SDIO_SW_RX_TIMEOUT_MS) {
+            break;
+        }
+    }
+
+    return SD_DATA_TIMEOUT;
+}
 
 /* add user code end 1 */
 
@@ -177,7 +258,7 @@ sd_error_status_type sd_init(void)
   if((status == SD_OK) || (card_type == SDIO_MULTIMEDIA_CARD))
   {
 	/* configure param */
-	sdio_clock_config(SDIOx, 10, SDIO_CLOCK_EDGE_RISING);
+	sdio_clock_config(SDIOx, 4U, SDIO_CLOCK_EDGE_RISING);
 	sdio_power_saving_mode_enable(SDIOx, FALSE);
 	sdio_flow_control_enable(SDIOx, FALSE);
 	sdio_clock_bypass(SDIOx, FALSE);
@@ -931,10 +1012,21 @@ sd_error_status_type sdio_command_data_send(sdio_command_struct_type *sdio_cmd_i
   {
     return SD_INVALID_PARAMETER;
   }
+  /* Let SDIO pause its clock if preemption delays draining the receive FIFO. */
+  const uint8_t use_rx_flow_control =
+      (SD_TRANSFER_POLLING_MODE == device_mode) &&
+      ((SD_CMD_READ_SINGLE_BLOCK == sdio_cmd_init_t->cmd_index) ||
+       (SD_CMD_READ_MULT_BLOCK == sdio_cmd_init_t->cmd_index));
+  if(0U != use_rx_flow_control)
+  {
+    sdio_flow_control_enable(SDIOx, TRUE);
+  }
+
   /* clear dtctrl register */
   SDIOx->dtcnt = 0x0;
 
   /* sdio command config */
+  sdio_flag_clear(SDIOx, SDIO_STATIC_FLAGS);
   sdio_data_config(SDIOx, sdio_data_init_t);
   /* enable dcsm */
   sdio_data_state_machine_enable(SDIOx, TRUE);
@@ -958,6 +1050,14 @@ sd_error_status_type sdio_command_data_send(sdio_command_struct_type *sdio_cmd_i
   status = command_rsp1_error(sdio_cmd_init_t->cmd_index);
   if(status != SD_OK)
   {
+    if(SDIO_DATA_TRANSFER_TO_CONTROLLER == sdio_data_init_t->transfer_direction)
+    {
+      sdio_abort_receive();
+    }
+    if(0U != use_rx_flow_control)
+    {
+      sdio_flow_control_enable(SDIOx, FALSE);
+    }
     return status;
   }
 
@@ -966,32 +1066,18 @@ sd_error_status_type sdio_command_data_send(sdio_command_struct_type *sdio_cmd_i
   {
     if(SDIO_DATA_TRANSFER_TO_CONTROLLER == sdio_data_init_t->transfer_direction)
     {
-      while(!(SDIOx->sts & (SDIO_INTR_STS_READ_MASK)))
+      status = sdio_receive_poll((uint8_t *)buf, length, SDIO_DTCMPL_FLAG);
+      if(status != SD_OK)
       {
-        if(sdio_flag_get(SDIOx, SDIO_RXBUFH_FLAG) != RESET)
-        {
-          for(count = 0; count < 8; count++, buf++)
-          {
-            *buf = sdio_data_read(SDIOx);
-          }
-
-          timeout = 0x7FFFFF;
-        }
-        else
-        {
-          if(0 == timeout)
-          {
-            return SD_DATA_TIMEOUT;
-          }
-
-          timeout--;
-        }
+        sdio_abort_receive();
       }
-
-      while(sdio_flag_get(SDIOx, SDIO_RXBUF_FLAG) != RESET)
+      if(0U != use_rx_flow_control)
       {
-        *buf = sdio_data_read(SDIOx);
-        buf++;
+        sdio_flow_control_enable(SDIOx, FALSE);
+      }
+      if(status != SD_OK)
+      {
+        return status;
       }
     }
     else
@@ -1783,17 +1869,8 @@ sd_error_status_type mmc_stream_write(uint8_t *buf, long long addr, uint32_t len
 sd_error_status_type command_error(void)
 {
   sd_error_status_type status = SD_OK;
-  uint32_t timeout = SDIO_CMD0TIMEOUT;
 
-  while(timeout--)
-  {
-    if(sdio_flag_get(SDIOx, SDIO_CMDCMPL_FLAG) != RESET)
-    {
-      break;
-    }
-  }
-
-  if(timeout == 0)
+  if(0U == sdio_wait_command(SDIO_CMDCMPL_FLAG))
   {
     return SD_CMD_RSP_TIMEOUT;
   }
@@ -1810,20 +1887,9 @@ sd_error_status_type command_error(void)
 sd_error_status_type command_rsp7_error(void)
 {
   sd_error_status_type status = SD_OK;
-  uint32_t sts_reg = 0;
-  uint32_t timeout = SDIO_CMD0TIMEOUT;
+  const uint32_t sts_reg = sdio_wait_command(SDIO_CMD_RESPONSE_FLAGS);
 
-  while(timeout--)
-  {
-    sts_reg = SDIOx->sts;
-
-    if(sts_reg & (SDIO_CMDFAIL_FLAG | SDIO_CMDTIMEOUT_FLAG | SDIO_CMDRSPCMPL_FLAG))
-    {
-      break;
-    }
-  }
-
-  if((timeout == 0) || (sts_reg & SDIO_CMDTIMEOUT_FLAG))
+  if((0U == sts_reg) || (0U != (sts_reg & SDIO_CMDTIMEOUT_FLAG)))
   {
     status = SD_CMD_RSP_TIMEOUT;
     sdio_flag_clear(SDIOx, SDIO_CMDTIMEOUT_FLAG);
@@ -1846,20 +1912,11 @@ sd_error_status_type command_rsp7_error(void)
   */
 sd_error_status_type command_rsp1_error(uint8_t cmd)
 {
-  uint32_t sts_reg = 0;
   uint32_t rsp_cmd = 0;
 
-  while(1)
-  {
-    sts_reg = SDIOx->sts;
+  const uint32_t sts_reg = sdio_wait_command(SDIO_CMD_RESPONSE_FLAGS);
 
-    if(sts_reg & (SDIO_CMDFAIL_FLAG | SDIO_CMDTIMEOUT_FLAG | SDIO_CMDRSPCMPL_FLAG))
-    {
-      break;
-    }
-  }
-
-  if(sdio_flag_get(SDIOx, SDIO_CMDTIMEOUT_FLAG) != RESET)
+  if((0U == sts_reg) || (0U != (sts_reg & SDIO_CMDTIMEOUT_FLAG)))
   {
     sdio_flag_clear(SDIOx, SDIO_CMDTIMEOUT_FLAG);
     return SD_CMD_RSP_TIMEOUT;
@@ -1872,12 +1929,12 @@ sd_error_status_type command_rsp1_error(uint8_t cmd)
   }
 
   rsp_cmd = sdio_command_response_get(SDIOx);
+  /* A receive may already have set data flags while the command was pending. */
+  sdio_flag_clear(SDIOx, SDIO_CMD_RESPONSE_FLAGS);
   if(rsp_cmd != cmd)
   {
     return SD_ILLEGAL_CMD;
   }
-
-  sdio_flag_clear(SDIOx, SDIO_STATIC_FLAGS);
 
   return (sd_error_status_type)(sdio_response_get(SDIOx, SDIO_RSP1_INDEX) & SD_OCR_ERRORBITS);
 }
@@ -1889,19 +1946,9 @@ sd_error_status_type command_rsp1_error(uint8_t cmd)
   */
 sd_error_status_type command_rsp3_error(void)
 {
-  uint32_t sts_reg = 0;;
+  const uint32_t sts_reg = sdio_wait_command(SDIO_CMD_RESPONSE_FLAGS);
 
-  while(1)
-  {
-    sts_reg = SDIOx->sts;
-
-    if(sts_reg & (SDIO_CMDFAIL_FLAG | SDIO_CMDTIMEOUT_FLAG | SDIO_CMDRSPCMPL_FLAG))
-    {
-      break;
-    }
-  }
-
-  if(sdio_flag_get(SDIOx, SDIO_CMDTIMEOUT_FLAG) != RESET)
+  if((0U == sts_reg) || (0U != (sts_reg & SDIO_CMDTIMEOUT_FLAG)))
   {
     sdio_flag_clear(SDIOx, SDIO_CMDTIMEOUT_FLAG);
     return SD_CMD_RSP_TIMEOUT;
@@ -1920,20 +1967,10 @@ sd_error_status_type command_rsp3_error(void)
 sd_error_status_type command_rsp2_error(void)
 {
   sd_error_status_type status = SD_OK;
-  uint32_t sts_reg;
-  uint32_t timeout = SDIO_CMD0TIMEOUT;
 
-  while(timeout--)
-  {
-    sts_reg = SDIOx->sts;
+  const uint32_t sts_reg = sdio_wait_command(SDIO_CMD_RESPONSE_FLAGS);
 
-    if(sts_reg & (SDIO_CMDFAIL_FLAG | SDIO_CMDTIMEOUT_FLAG | SDIO_CMDRSPCMPL_FLAG))
-    {
-      break;
-    }
-  }
-
-  if((timeout == 0) || sdio_flag_get(SDIOx, SDIO_CMDTIMEOUT_FLAG) != RESET)
+  if((0U == sts_reg) || (0U != (sts_reg & SDIO_CMDTIMEOUT_FLAG)))
   {
     status = SD_CMD_RSP_TIMEOUT;
     sdio_flag_clear(SDIOx, SDIO_CMDTIMEOUT_FLAG);
@@ -1959,19 +1996,11 @@ sd_error_status_type command_rsp2_error(void)
   */
 sd_error_status_type command_rsp4_error(uint8_t cmd)
 {
-  uint32_t sts_reg = 0, rsp_cmd = 0;
+  uint32_t rsp_cmd = 0;
 
-  while(1)
-  {
-    sts_reg = SDIOx->sts;
+  const uint32_t sts_reg = sdio_wait_command(SDIO_CMD_RESPONSE_FLAGS);
 
-    if(sts_reg & (SDIO_CMDFAIL_FLAG | SDIO_CMDTIMEOUT_FLAG | SDIO_CMDRSPCMPL_FLAG))
-    {
-      break;
-    }
-  }
-
-  if(sdio_flag_get(SDIOx, SDIO_CMDTIMEOUT_FLAG) != RESET)
+  if((0U == sts_reg) || (0U != (sts_reg & SDIO_CMDTIMEOUT_FLAG)))
   {
     sdio_flag_clear(SDIOx, SDIO_CMDTIMEOUT_FLAG);
     return SD_CMD_RSP_TIMEOUT;
@@ -2002,19 +2031,11 @@ sd_error_status_type command_rsp4_error(uint8_t cmd)
   */
 sd_error_status_type command_rsp5_error(uint8_t cmd)
 {
-  uint32_t sts_reg = 0, rsp_cmd = 0, response = 0;
+  uint32_t rsp_cmd = 0, response = 0;
 
-  while(1)
-  {
-    sts_reg = SDIOx->sts;
+  const uint32_t sts_reg = sdio_wait_command(SDIO_CMD_RESPONSE_FLAGS);
 
-    if(sts_reg & (SDIO_CMDFAIL_FLAG | SDIO_CMDTIMEOUT_FLAG | SDIO_CMDRSPCMPL_FLAG))
-    {
-      break;
-    }
-  }
-
-  if(sdio_flag_get(SDIOx, SDIO_CMDTIMEOUT_FLAG) != RESET)
+  if((0U == sts_reg) || (0U != (sts_reg & SDIO_CMDTIMEOUT_FLAG)))
   {
     sdio_flag_clear(SDIOx, SDIO_CMDTIMEOUT_FLAG);
 
@@ -2066,19 +2087,11 @@ sd_error_status_type command_rsp5_error(uint8_t cmd)
 sd_error_status_type command_rsp6_error(uint8_t cmd, uint16_t *prca)
 {
   sd_error_status_type status = SD_OK;
-  uint32_t sts_reg, rsp_cmd = 0, response = 0;
+  uint32_t rsp_cmd = 0, response = 0;
 
-  while(1)
-  {
-    sts_reg = SDIOx->sts;
+  const uint32_t sts_reg = sdio_wait_command(SDIO_CMD_RESPONSE_FLAGS);
 
-    if(sts_reg & (SDIO_CMDFAIL_FLAG | SDIO_CMDTIMEOUT_FLAG | SDIO_CMDRSPCMPL_FLAG))
-    {
-      break;
-    }
-  }
-
-  if(sdio_flag_get(SDIOx, SDIO_CMDTIMEOUT_FLAG) != RESET)
+  if((0U == sts_reg) || (0U != (sts_reg & SDIO_CMDTIMEOUT_FLAG)))
   {
     sdio_flag_clear(SDIOx, SDIO_CMDTIMEOUT_FLAG);
     return SD_CMD_RSP_TIMEOUT;
@@ -2416,9 +2429,7 @@ sd_card_state_type sd_state_get(void)
   */
 sd_error_status_type get_ext_csd(void)
 {
-  uint32_t index = 0, sts_reg = 0;
   sd_error_status_type status = SD_OK;
-  uint32_t *tmp_ext_csd = ext_csd_table;
 
   sdio_data_init_struct.block_size = SDIO_DATA_BLOCK_SIZE_512B;
   sdio_data_init_struct.data_length = 512;
@@ -2426,6 +2437,7 @@ sd_error_status_type get_ext_csd(void)
   sdio_data_init_struct.transfer_direction = SDIO_DATA_TRANSFER_TO_CONTROLLER;
   sdio_data_init_struct.transfer_mode = SDIO_DATA_BLOCK_TRANSFER;
 
+  sdio_flag_clear(SDIOx, SDIO_STATIC_FLAGS);
   sdio_data_config(SDIOx, &sdio_data_init_struct);
   sdio_data_state_machine_enable(SDIOx, TRUE);
 
@@ -2441,43 +2453,18 @@ sd_error_status_type get_ext_csd(void)
   status = command_rsp1_error(SD_CMD_HS_SEND_EXT_CSD);
   if(status != SD_OK)
   {
+    sdio_abort_receive();
     return status;
   }
 
-  sts_reg = SDIOx->sts;
-  
-  while(!(sts_reg & (SDIO_RXERRO_FLAG | SDIO_DTFAIL_FLAG | SDIO_DTTIMEOUT_FLAG | SDIO_DTBLKCMPL_FLAG | SDIO_SBITERR_FLAG)))
+  status = sdio_receive_poll((uint8_t *)ext_csd_table, sizeof(ext_csd_table), SDIO_DTBLKCMPL_FLAG);
+  if(status != SD_OK)
   {
-    if(sdio_flag_get(SDIOx, SDIO_RXBUF_FLAG) != RESET)
-    {
-      *(tmp_ext_csd + index) = sdio_data_read(SDIOx);
-      index++;
-    }
-    sts_reg = SDIOx->sts;
-  }
-  if(sdio_flag_get(SDIOx, SDIO_DTTIMEOUT_FLAG) != RESET)
-  {
-    sdio_flag_clear(SDIOx, SDIO_DTTIMEOUT_FLAG);
-    return SD_DATA_TIMEOUT;
-  }
-  else if(sdio_flag_get(SDIOx, SDIO_DTFAIL_FLAG) != RESET)
-  {
-    sdio_flag_clear(SDIOx, SDIO_DTFAIL_FLAG);
-    return SD_DATA_FAIL;
-  }
-  else if(sdio_flag_get(SDIOx, SDIO_RXERRO_FLAG) != RESET)
-  {
-    sdio_flag_clear(SDIOx, SDIO_RXERRO_FLAG);
-    return SD_RX_OVERRUN;
-  }
-  else if(sdio_flag_get(SDIOx, SDIO_SBITERR_FLAG) != RESET)
-  {
-    sdio_flag_clear(SDIOx, SDIO_SBITERR_FLAG);
-    return SD_START_BIT_ERR;
+    sdio_abort_receive();
+    return status;
   }
 
   sdio_flag_clear(SDIOx, SDIO_STATIC_FLAGS);
-  
   return status;
 }
 
@@ -2487,11 +2474,7 @@ sd_error_status_type get_ext_csd(void)
   */
 sd_error_status_type scr_find(void)
 {
-  uint32_t index = 0, sts_reg = 0;
   sd_error_status_type status = SD_OK;
-  uint32_t *tempscr;
-
-  tempscr = (uint32_t *) &(sd_card_info.sd_scr_reg);
 
   /* send cmd16, set block length */
   sdio_command_init_struct.argument = (uint32_t)8;
@@ -2535,6 +2518,7 @@ sd_error_status_type scr_find(void)
   sdio_data_init_struct.transfer_direction = SDIO_DATA_TRANSFER_TO_CONTROLLER;
   sdio_data_init_struct.transfer_mode = SDIO_DATA_BLOCK_TRANSFER;
 
+  sdio_flag_clear(SDIOx, SDIO_STATIC_FLAGS);
   sdio_data_config(SDIOx, &sdio_data_init_struct);
   sdio_data_state_machine_enable(SDIOx, TRUE);
 
@@ -2553,44 +2537,18 @@ sd_error_status_type scr_find(void)
 
   if(status != SD_OK)
   {
+    sdio_abort_receive();
     return status;
   }
 
-  sts_reg = SDIOx->sts;
-
-  while(!(sts_reg & (SDIO_RXERRO_FLAG | SDIO_DTFAIL_FLAG | SDIO_DTTIMEOUT_FLAG | SDIO_DTBLKCMPL_FLAG | SDIO_SBITERR_FLAG)))
+  status = sdio_receive_poll((uint8_t *)&sd_card_info.sd_scr_reg, 8U, SDIO_DTBLKCMPL_FLAG);
+  if(status != SD_OK)
   {
-    if(sdio_flag_get(SDIOx, SDIO_RXBUF_FLAG) != RESET)
-    {
-      *(tempscr + index) = sdio_data_read(SDIOx);
-      index++;
-    }
-    sts_reg = SDIOx->sts;
-  }
-
-  if(sdio_flag_get(SDIOx, SDIO_DTTIMEOUT_FLAG) != RESET)
-  {
-    sdio_flag_clear(SDIOx, SDIO_DTTIMEOUT_FLAG);
-    return SD_DATA_TIMEOUT;
-  }
-  else if(sdio_flag_get(SDIOx, SDIO_DTFAIL_FLAG) != RESET)
-  {
-    sdio_flag_clear(SDIOx, SDIO_DTFAIL_FLAG);
-    return SD_DATA_FAIL;
-  }
-  else if(sdio_flag_get(SDIOx, SDIO_RXERRO_FLAG) != RESET)
-  {
-    sdio_flag_clear(SDIOx, SDIO_RXERRO_FLAG);
-    return SD_RX_OVERRUN;
-  }
-  else if(sdio_flag_get(SDIOx, SDIO_SBITERR_FLAG) != RESET)
-  {
-    sdio_flag_clear(SDIOx, SDIO_SBITERR_FLAG);
-    return SD_START_BIT_ERR;
+    sdio_abort_receive();
+    return status;
   }
 
   sdio_flag_clear(SDIOx, SDIO_STATIC_FLAGS);
-
   return status;
 }
 

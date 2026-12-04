@@ -20,10 +20,8 @@ extern "C"
 /* typedef ------------------------------------------------------------------*/
 typedef enum BSP_LED_ID_T
 {
-    BSP_LED_REMOTE = 0U,
-    BSP_LED_UPDATE,
+    BSP_LED_UPDATE = 0U,
     BSP_LED_BROADCAST,
-    BSP_LED_RUN,
     BSP_LED_OUTPUT_BLUE,
     BSP_LED_OUTPUT_RED,
     BSP_LED_COUNT

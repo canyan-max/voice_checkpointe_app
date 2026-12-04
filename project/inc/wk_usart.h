@@ -66,6 +66,9 @@ extern "C" {
   /* init usart3 function. */
   void wk_usart3_init(void);
 
+  /* init uart4 function. */
+  void wk_uart4_init(void);
+
   /* init uart5 function. */
   void wk_uart5_init(void);
 

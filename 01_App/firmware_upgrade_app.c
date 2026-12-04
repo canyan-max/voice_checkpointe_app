@@ -12,8 +12,10 @@
 #include "firmware_upgrade_app.h"
 #include "board_ota_public_key.h"
 #include "firmware_staging_service.h"
+#include "led_indicator_app.h"
 #include "monocypher-ed25519.h"
 #include "plat_log.h"
+#include "plat_sys.h"
 #include "tinycrypt/constants.h"
 #include "tinycrypt/sha256.h"
 /* define   -------------------------------------------------------------------------------------*/
@@ -80,8 +82,15 @@ static uint32_t firmware_upgrade_crc32(uint32_t crc, const uint8_t *p_data, uint
     return crc;
 }
 
+static void firmware_upgrade_check_indicator(platform_err_t ret) {
+    if (PLATFORM_ERR_OK != ret) {
+        plat_log_w("Firmware upgrade indicator failed: ret=%u", (unsigned int)ret);
+    }
+}
+
 static firmware_upgrade_progress_t firmware_upgrade_complete(firmware_upgrade_progress_t progress) {
     s_session.stage = FIRMWARE_UPGRADE_IDLE;
+    firmware_upgrade_check_indicator(led_indicator_app_upgrade_stop());
     return progress;
 }
 
@@ -244,6 +253,7 @@ platform_err_t firmware_upgrade_app_start(uint32_t                         packa
     memcpy(s_session.expected_digest, &header[FIRMWARE_UPGRADE_DIGEST_OFFSET],
            sizeof(s_session.expected_digest));
     s_session.stage = FIRMWARE_UPGRADE_ERASE_METADATA;
+    firmware_upgrade_check_indicator(led_indicator_app_upgrade_start(plat_tick_get_ms()));
     return PLATFORM_ERR_OK;
 }
 
@@ -251,6 +261,7 @@ firmware_upgrade_progress_t firmware_upgrade_app_poll(uint32_t *p_verified_crc32
     if (FIRMWARE_UPGRADE_IDLE == s_session.stage) {
         return FIRMWARE_UPGRADE_PROGRESS_IDLE;
     }
+    firmware_upgrade_check_indicator(led_indicator_app_upgrade_poll(plat_tick_get_ms()));
     uint32_t size = s_session.image_size - s_session.offset;
     if (size > sizeof(s_block)) {
         size = sizeof(s_block);
@@ -267,7 +278,9 @@ firmware_upgrade_progress_t firmware_upgrade_app_poll(uint32_t *p_verified_crc32
 }
 
 void firmware_upgrade_app_cancel(void) {
-    s_session.stage = FIRMWARE_UPGRADE_IDLE;
+    if (FIRMWARE_UPGRADE_IDLE != s_session.stage) {
+        (void)firmware_upgrade_complete(FIRMWARE_UPGRADE_PROGRESS_IDLE);
+    }
 }
 
 /* end of file ----------------------------------------------------------------------------------*/

@@ -1,0 +1,38 @@
+/**
+ **************************************************************************************************
+ *@file               :   led_indicator_service.h
+ *@brief              :   Apply the APP upgrade indicator state.
+ *@version            :   V1.0
+ *@note               :   1 tab == 4 spaces!
+ **************************************************************************************************
+ */
+
+/* define to prevent recursive inclusion --------------------------------------------------------*/
+#ifndef LED_INDICATOR_SERVICE_H
+#define LED_INDICATOR_SERVICE_H
+
+/* includes -------------------------------------------------------------------------------------*/
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include "plat_error.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif // end of __cplusplus
+/* define ---------------------------------------------------------------------------------------*/
+
+/* typedef --------------------------------------------------------------------------------------*/
+
+/* variables ------------------------------------------------------------------------------------*/
+
+/* function  ------------------------------------------------------------------------------------*/
+
+platform_err_t led_indicator_service_upgrade_set(bool on);
+
+#ifdef __cplusplus
+}
+#endif // end of __cplusplus
+
+#endif /* LED_INDICATOR_SERVICE_H */
+/* end of file ----------------------------------------------------------------------------------*/

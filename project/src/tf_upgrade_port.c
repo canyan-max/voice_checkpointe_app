@@ -113,13 +113,14 @@ void tf_upgrade_port_request(void) {
 
     s_started_ms = plat_tick_get_ms();
     sd_disk_invalidate();
-    plat_log_i("TF_OTA SW2: mounting drive, stack_free=%lu words",
+    plat_log_i("TF_OTA mounting drive, stack_free=%lu words",
                (unsigned long)uxTaskGetStackHighWaterMark(NULL));
     FRESULT ret = f_mount(&s_fs, TF_UPGRADE_DRIVE, 1U);
     if (FR_OK != ret) {
         tf_upgrade_port_fail("mount", (unsigned int)ret);
         return;
     }
+    plat_log_i("TF_OTA mount OK, opening UPDATE.BIN");
     ret = f_open(&s_file, TF_UPGRADE_IMAGE_PATH, FA_READ);
     if (FR_OK != ret) {
         tf_upgrade_port_fail("open UPDATE.BIN", (unsigned int)ret);

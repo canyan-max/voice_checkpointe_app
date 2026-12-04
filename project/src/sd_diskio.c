@@ -25,6 +25,7 @@
   */
 /* add user code end Header */
 
+#include <stddef.h>
 #include "fatfs_disk.h"      /* Obtains integer types */
 #include "at32_sdio.h"
 
@@ -32,7 +33,7 @@
 /* add user code begin private includes */
 #include "bsp_sd_card.h"
 #include "sd_disk_state.h"
-#include <stddef.h>
+#include "plat_log.h"
 
 /* add user code end private includes */
 
@@ -109,8 +110,9 @@ static DSTATUS sd_disk_presence_status(void)
 static DSTATUS sd_disk_initialize (BYTE lun)
 {
   DSTATUS stat = STA_NOINIT;
-
 /* add user code begin sd_disk_initialize 0 */
+  sd_error_status_type init_status = SD_OK;
+
   if(lun != 0U) return STA_NOINIT;
   {
     uint8_t present;
@@ -124,10 +126,11 @@ static DSTATUS sd_disk_initialize (BYTE lun)
   stat = sd_disk_presence_status();
   if(0U != (stat & STA_NODISK)) return stat;
   sd_disk_initialized = 0U;
+  plat_log_i("SDIO initializing card");
 
 /* add user code end sd_disk_initialize 0 */
 
-  if(sd_init() == SD_OK)
+  if((init_status = sd_init()) == SD_OK)
 	{
 /* add user code begin sd_disk_initialize 1 */
     sd_disk_initialized = 1U;
@@ -138,6 +141,14 @@ static DSTATUS sd_disk_initialize (BYTE lun)
 	}
 
 /* add user code begin sd_disk_initialize 2 */
+  if(SD_OK != init_status)
+  {
+    plat_log_w("SDIO card init failed: ret=%u", (unsigned int)init_status);
+  }
+  else
+  {
+    plat_log_i("SDIO card initialized");
+  }
   stat = sd_disk_presence_status();
 
 /* add user code end sd_disk_initialize 2 */
@@ -177,6 +188,7 @@ static DRESULT sd_disk_read (
   DRESULT res = RES_OK;
 
 /* add user code begin sd_disk_read 0 */
+  sd_error_status_type read_status = SD_OK;
   if((lun != 0U) || (NULL == buff) || (0U == count)) return RES_PARERR;
   if(0U != sd_disk_presence_status()) return RES_NOTRDY;
   if(((uint64_t)sector + count) > sd_card_info.card_capacity / BLOCK_SIZE)
@@ -186,7 +198,7 @@ static DRESULT sd_disk_read (
 	
 	if(count > 1)
 	{
-		if(sd_mult_blocks_read(buff, (sector << 9), BLOCK_SIZE, count) != SD_OK)
+		if((read_status = sd_mult_blocks_read(buff, (sector << 9), BLOCK_SIZE, count)) != SD_OK)
 		{
 /* add user code begin sd_disk_read 1 */
 
@@ -197,7 +209,7 @@ static DRESULT sd_disk_read (
 	}
 	else
 	{
-	  if(sd_block_read(buff, (sector << 9), BLOCK_SIZE) != SD_OK)
+	  if((read_status = sd_block_read(buff, (sector << 9), BLOCK_SIZE)) != SD_OK)
 		{
 /* add user code begin sd_disk_read 2 */
 
@@ -209,6 +221,12 @@ static DRESULT sd_disk_read (
 
 /* add user code begin sd_disk_read 3 */
   if(0U != sd_disk_presence_status()) res = RES_NOTRDY;
+  if(SD_OK != read_status)
+  {
+    plat_log_w("SDIO read failed: sector=%lu count=%u ret=%u",
+               (unsigned long)sector, (unsigned int)count, (unsigned int)read_status);
+    sd_disk_invalidate();
+  }
 
 /* add user code end sd_disk_read 3 */
 

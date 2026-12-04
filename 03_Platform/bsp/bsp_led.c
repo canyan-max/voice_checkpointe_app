@@ -22,14 +22,10 @@ typedef struct BSP_LED_CONFIG_T
 /* variables ----------------------------------------------------------------*/
 static const bsp_led_config_t bsp_led_config[BSP_LED_COUNT] =
 {
-    [BSP_LED_REMOTE] =
-        {BOARD_GPIO_LED1_REMOTE, PLAT_GPIO_RESET},
     [BSP_LED_UPDATE] =
         {BOARD_GPIO_LED2_UPDATA, PLAT_GPIO_RESET},
     [BSP_LED_BROADCAST] =
         {BOARD_GPIO_LED3_BRCAT, PLAT_GPIO_RESET},
-    [BSP_LED_RUN] =
-        {BOARD_GPIO_LED4_RUN, PLAT_GPIO_RESET},
     [BSP_LED_OUTPUT_BLUE] =
         {BOARD_GPIO_LED_OUT_B, PLAT_GPIO_SET},
     [BSP_LED_OUTPUT_RED] =
@@ -69,7 +65,7 @@ platform_err_t bsp_led_all_off(void)
     bsp_led_id_t led_id;
     platform_err_t ret;
 
-    for(led_id = BSP_LED_REMOTE; led_id < BSP_LED_COUNT; led_id++)
+    for(led_id = BSP_LED_UPDATE; led_id < BSP_LED_COUNT; led_id++)
     {
         ret = bsp_led_set(led_id, BSP_LED_OFF);
         if(PLATFORM_ERR_OK != ret)

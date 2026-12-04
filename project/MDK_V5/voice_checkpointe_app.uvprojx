@@ -339,7 +339,7 @@
               <MiscControls></MiscControls>
               <Define>AT32F435VGT7, USE_STDPERIPH_DRIVER, USE_DEBUG_LOG, LFS_DEFINES=lfs_config.h</Define>
               <Undefine></Undefine>
-              <IncludePath>..\..\libraries\drivers\inc;..\..\libraries\cmsis\cm4\core_support;..\..\libraries\cmsis\cm4\device_support;..\inc;..\..\00_Project_Config;..\..\01_App;..\..\02_Service;..\..\04_Impl\mcu_at32;..\..\03_Platform\bsp;..\..\03_Platform\comm;..\..\03_Platform\mcu_interface;..\..\06_Component\EasyLog\Src;..\..\06_Component\EasyLog\Inc;..\..\06_Component\Kfifo;..\..\06_Component\Minimp3;..\..\06_Component\ExternalChip\CS4344;..\..\06_Component\ExternalChip\TPA3116;..\..\06_Component\ExternalChip\VTX316;..\..\06_Component\ExternalChip\CAT5171;..\..\06_Component\ExternalChip\GT20L16S1Y;..\..\06_Component\ExternalChip\HG25Q128B;..\..\06_Component\ExternalChip\E27_D;..\..\06_Component\Button;..\..\06_Component\Protocol;..\..\06_Component\Littlefs;..\..\06_Component\FirmwareCrypto\Monocypher;..\..\06_Component\FirmwareCrypto\TinyCrypt\include;../../middlewares/usb_drivers/inc;../../middlewares/3rd_party/fatfs/source;../../middlewares/freertos/source/include;../../middlewares/freertos/source/portable/memmang;../../middlewares/freertos/source/portable/GCC/ARM_CM4F</IncludePath>
+              <IncludePath>..\..\libraries\drivers\inc;..\..\libraries\cmsis\cm4\core_support;..\..\libraries\cmsis\cm4\device_support;..\inc;..\..\00_Project_Config;..\..\01_App;..\..\02_Service;..\..\04_Impl\mcu_at32;..\..\03_Platform\bsp;..\..\03_Platform\comm;..\..\03_Platform\mcu_interface;..\..\06_Component\EasyLog\Src;..\..\06_Component\EasyLog\Inc;..\..\06_Component\Kfifo;..\..\06_Component\Minimp3;..\..\06_Component\ExternalChip\CS4344;..\..\06_Component\ExternalChip\TPA3116;..\..\06_Component\ExternalChip\VTX316;..\..\06_Component\ExternalChip\CAT5171;..\..\06_Component\ExternalChip\GT20L16S1Y;..\..\06_Component\ExternalChip\SPI_NOR;..\..\06_Component\ExternalChip\E27_D;..\..\06_Component\Button;..\..\06_Component\Protocol;..\..\06_Component\Littlefs;..\..\06_Component\FirmwareCrypto\Monocypher;..\..\06_Component\FirmwareCrypto\TinyCrypt\include;../../middlewares/usb_drivers/inc;../../middlewares/3rd_party/fatfs/source;../../middlewares/freertos/source/include;../../middlewares/freertos/source/portable/memmang;../../middlewares/freertos/source/portable/GCC/ARM_CM4F</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -843,6 +843,11 @@
               <FilePath>..\..\02_Service\firmware_staging_service.c</FilePath>
             </File>
             <File>
+              <FileName>led_indicator_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\02_Service\led_indicator_service.c</FilePath>
+            </File>
+            <File>
               <FileName>checkpoint_config_storage.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\02_Service\checkpoint_config_storage.c</FilePath>
@@ -1198,14 +1203,14 @@
               <FilePath>..\..\06_Component\ExternalChip\GT20L16S1Y\gt20l16s1y.h</FilePath>
             </File>
             <File>
-              <FileName>hg25q128b.c</FileName>
+              <FileName>spi_nor.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\06_Component\ExternalChip\HG25Q128B\hg25q128b.c</FilePath>
+              <FilePath>..\..\06_Component\ExternalChip\SPI_NOR\spi_nor.c</FilePath>
             </File>
             <File>
-              <FileName>hg25q128b.h</FileName>
+              <FileName>spi_nor.h</FileName>
               <FileType>5</FileType>
-              <FilePath>..\..\06_Component\ExternalChip\HG25Q128B\hg25q128b.h</FilePath>
+              <FilePath>..\..\06_Component\ExternalChip\SPI_NOR\spi_nor.h</FilePath>
             </File>
           </Files>
         </Group>

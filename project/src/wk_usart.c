@@ -110,22 +110,22 @@ void wk_usart2_init(void)
   /* add user code end usart2_init 1 */
 
   /* configure the TX pin */
-  gpio_pin_mux_config(USART2_TX_PA8_GPIO_PORT, GPIO_PINS_SOURCE8, GPIO_MUX_8);
+  gpio_pin_mux_config(UART2485_TX_PA8_GPIO_PORT, GPIO_PINS_SOURCE8, GPIO_MUX_8);
   gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_MODERATE;
   gpio_init_struct.gpio_out_type = GPIO_OUTPUT_PUSH_PULL;
   gpio_init_struct.gpio_mode = GPIO_MODE_MUX;
-  gpio_init_struct.gpio_pins = USART2_TX_PA8_PIN;
+  gpio_init_struct.gpio_pins = UART2485_TX_PA8_PIN;
   gpio_init_struct.gpio_pull = GPIO_PULL_UP;
-  gpio_init(USART2_TX_PA8_GPIO_PORT, &gpio_init_struct);
+  gpio_init(UART2485_TX_PA8_GPIO_PORT, &gpio_init_struct);
 
   /* configure the RX pin */
-  gpio_pin_mux_config(USART2_RX_PB0_GPIO_PORT, GPIO_PINS_SOURCE0, GPIO_MUX_6);
+  gpio_pin_mux_config(UART2485_RX_PB0_GPIO_PORT, GPIO_PINS_SOURCE0, GPIO_MUX_6);
   gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_MODERATE;
   gpio_init_struct.gpio_out_type = GPIO_OUTPUT_PUSH_PULL;
   gpio_init_struct.gpio_mode = GPIO_MODE_MUX;
-  gpio_init_struct.gpio_pins = USART2_RX_PB0_PIN;
+  gpio_init_struct.gpio_pins = UART2485_RX_PB0_PIN;
   gpio_init_struct.gpio_pull = GPIO_PULL_UP;
-  gpio_init(USART2_RX_PB0_GPIO_PORT, &gpio_init_struct);
+  gpio_init(UART2485_RX_PB0_GPIO_PORT, &gpio_init_struct);
 
   /* configure param */
   usart_init(USART2, 9600, USART_DATA_8BITS, USART_STOP_1_BIT);
@@ -141,7 +141,10 @@ void wk_usart2_init(void)
   usart_interrupt_enable(USART2, USART_IDLE_INT, TRUE);
 
   /* add user code begin usart2_init 2 */
-
+  /* RS485-2 is wired but has no application RX owner yet. */
+  usart_interrupt_enable(USART2, USART_IDLE_INT, FALSE);
+  usart_dma_receiver_enable(USART2, FALSE);
+  dma_channel_enable(DMA1_CHANNEL1, FALSE);
   /* add user code end usart2_init 2 */
 
   usart_enable(USART2, TRUE);
@@ -209,6 +212,66 @@ void wk_usart3_init(void)
   /* add user code begin usart3_init 3 */
 
   /* add user code end usart3_init 3 */
+}
+
+/**
+  * @brief  init uart4 function
+  * @param  none
+  * @retval none
+  */
+void wk_uart4_init(void)
+{
+  /* add user code begin uart4_init 0 */
+
+  /* add user code end uart4_init 0 */
+
+  gpio_init_type gpio_init_struct;
+  gpio_default_para_init(&gpio_init_struct);
+
+  /* add user code begin uart4_init 1 */
+
+  /* add user code end uart4_init 1 */
+
+  /* configure the TX pin */
+  gpio_pin_mux_config(UART4E27_TX_PH3_GPIO_PORT, GPIO_PINS_SOURCE3, GPIO_MUX_8);
+  gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_MODERATE;
+  gpio_init_struct.gpio_out_type = GPIO_OUTPUT_PUSH_PULL;
+  gpio_init_struct.gpio_mode = GPIO_MODE_MUX;
+  gpio_init_struct.gpio_pins = UART4E27_TX_PH3_PIN;
+  gpio_init_struct.gpio_pull = GPIO_PULL_UP;
+  gpio_init(UART4E27_TX_PH3_GPIO_PORT, &gpio_init_struct);
+
+  /* configure the RX pin */
+  gpio_pin_mux_config(UART4E27_RX_PE9_GPIO_PORT, GPIO_PINS_SOURCE9, GPIO_MUX_7);
+  gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_MODERATE;
+  gpio_init_struct.gpio_out_type = GPIO_OUTPUT_PUSH_PULL;
+  gpio_init_struct.gpio_mode = GPIO_MODE_MUX;
+  gpio_init_struct.gpio_pins = UART4E27_RX_PE9_PIN;
+  gpio_init_struct.gpio_pull = GPIO_PULL_UP;
+  gpio_init(UART4E27_RX_PE9_GPIO_PORT, &gpio_init_struct);
+
+  /* configure param */
+  usart_init(UART4, 9600, USART_DATA_8BITS, USART_STOP_1_BIT);
+  usart_transmitter_enable(UART4, TRUE);
+  usart_receiver_enable(UART4, TRUE);
+  usart_parity_selection_config(UART4, USART_PARITY_NONE);
+
+  usart_dma_receiver_enable(UART4, TRUE);
+
+  usart_hardware_flow_control_set(UART4, USART_HARDWARE_FLOW_NONE);
+
+  /* enable idle interrupt */
+  usart_interrupt_enable(UART4, USART_IDLE_INT, TRUE);
+
+  /* add user code begin uart4_init 2 */
+
+  /* add user code end uart4_init 2 */
+
+  usart_enable(UART4, TRUE);
+
+  /* add user code begin uart4_init 3 */
+
+  /* add user code end uart4_init 3 */
 }
 
 /**

@@ -306,8 +306,6 @@ void USART1_IRQHandler(void)
 void USART2_IRQHandler(void)
 {
   /* add user code begin USART2_IRQ 0 */
-  plat_uart_tx_irq_handler(BOARD_UART_REMOTE_4G);
-  plat_uart_rx_irq_handler(BOARD_UART_REMOTE_4G);
   /* add user code end USART2_IRQ 0 */
 
   if(usart_interrupt_flag_get(USART2, USART_IDLEF_FLAG) != RESET)
@@ -372,6 +370,31 @@ void EXINT15_10_IRQHandler(void)
 }
 
 /**
+  * @brief  this function handles UART4 handler.
+  * @param  none
+  * @retval none
+  */
+void UART4_IRQHandler(void)
+{
+  /* add user code begin UART4_IRQ 0 */
+  plat_uart_tx_irq_handler(BOARD_UART_REMOTE_4G);
+  plat_uart_rx_irq_handler(BOARD_UART_REMOTE_4G);
+  /* add user code end UART4_IRQ 0 */
+
+  if(usart_interrupt_flag_get(UART4, USART_IDLEF_FLAG) != RESET)
+  {
+    /* add user code begin UART4_USART_IDLEF_FLAG */
+    /* clear flag */
+    usart_flag_clear(UART4, USART_IDLEF_FLAG);
+    /* add user code end UART4_USART_IDLEF_FLAG */ 
+  }
+
+  /* add user code begin UART4_IRQ 1 */
+
+  /* add user code end UART4_IRQ 1 */
+}
+
+/**
   * @brief  this function handles DMA1 Channel 1 handler.
   * @param  none
   * @retval none
@@ -379,7 +402,6 @@ void EXINT15_10_IRQHandler(void)
 void DMA1_Channel1_IRQHandler(void)
 {
   /* add user code begin DMA1_Channel1_IRQ 0 */
-  plat_uart_rx_dma_irq_handler(BOARD_UART_REMOTE_4G);
   /* add user code end DMA1_Channel1_IRQ 0 */
 
   if(dma_interrupt_flag_get(DMA1_FDT1_FLAG) != RESET)
@@ -489,6 +511,46 @@ void DMA1_Channel3_IRQHandler(void)
   /* add user code begin DMA1_Channel3_IRQ 1 */
 
   /* add user code end DMA1_Channel3_IRQ 1 */
+}
+
+/**
+  * @brief  this function handles DMA1 Channel 4 handler.
+  * @param  none
+  * @retval none
+  */
+void DMA1_Channel4_IRQHandler(void)
+{
+  /* add user code begin DMA1_Channel4_IRQ 0 */
+  plat_uart_rx_dma_irq_handler(BOARD_UART_REMOTE_4G);
+  /* add user code end DMA1_Channel4_IRQ 0 */
+
+  if(dma_interrupt_flag_get(DMA1_FDT4_FLAG) != RESET)
+  {   
+    /* add user code begin DMA1_FDT4_FLAG */
+    /* handle full data transfer and clear flag */
+    dma_flag_clear(DMA1_FDT4_FLAG);
+    /* add user code end DMA1_FDT4_FLAG */ 
+  }
+
+  if(dma_interrupt_flag_get(DMA1_HDT4_FLAG) != RESET)
+  {   
+    /* add user code begin DMA1_HDT4_FLAG */
+    /* handle half data transfer and clear flag */
+    dma_flag_clear(DMA1_HDT4_FLAG);
+    /* add user code end DMA1_HDT4_FLAG */ 
+  }
+
+  if(dma_interrupt_flag_get(DMA1_DTERR4_FLAG) != RESET)
+  {   
+    /* add user code begin DMA1_DTERR4_FLAG */
+    /* handle error transfer and clear flag */
+    dma_flag_clear(DMA1_DTERR4_FLAG);
+    /* add user code end DMA1_DTERR4_FLAG */ 
+  }
+
+  /* add user code begin DMA1_Channel4_IRQ 1 */
+
+  /* add user code end DMA1_Channel4_IRQ 1 */
 }
 
 /**

@@ -8,43 +8,30 @@
  */
 
 /* Includes -----------------------------------------------------------------*/
+#include <stdbool.h>
 #include <stddef.h>
 #include "FreeRTOS.h"
 #include "timers.h"
 #include "bsp_led.h"
 #include "led_indicator_app.h"
+#include "led_indicator_service.h"
 
 /* define -------------------------------------------------------------------*/
 #define LED_INDICATOR_TIMER_PERIOD_MS       (100U)
-#define LED_INDICATOR_RUN_TOGGLE_MS         (500U)
 #define LED_INDICATOR_VOICE_TOGGLE_MS      (2000U)
+#define LED_INDICATOR_UPGRADE_TOGGLE_MS (500U)
 
 /* variables ----------------------------------------------------------------*/
 static StaticTimer_t led_indicator_timer_control;
 static TimerHandle_t led_indicator_timer;
-static uint32_t led_indicator_run_elapsed_ms;
 static uint32_t led_indicator_voice_elapsed_ms;
-static uint8_t led_indicator_run_is_on;
 static uint8_t led_indicator_voice_red_is_on;
 static uint8_t led_indicator_voice_is_active;
 static uint8_t led_indicator_is_started;
+static uint32_t s_upgrade_changed_ms;
+static bool s_upgrade_is_on;
 
 /* private functions --------------------------------------------------------*/
-static void led_indicator_run_process(void)
-{
-    led_indicator_run_elapsed_ms += LED_INDICATOR_TIMER_PERIOD_MS;
-    if(led_indicator_run_elapsed_ms < LED_INDICATOR_RUN_TOGGLE_MS)
-    {
-        return;
-    }
-
-    led_indicator_run_elapsed_ms = 0U;
-    led_indicator_run_is_on = (0U == led_indicator_run_is_on) ? 1U : 0U;
-    (void)bsp_led_set(BSP_LED_RUN,
-                      (0U != led_indicator_run_is_on) ?
-                          BSP_LED_ON : BSP_LED_OFF);
-}
-
 static void led_indicator_voice_process(void)
 {
     uint8_t indicator_toggle;
@@ -81,7 +68,6 @@ static void led_indicator_voice_process(void)
 static void led_indicator_timer_callback(TimerHandle_t timer)
 {
     (void)timer;
-    led_indicator_run_process();
     led_indicator_voice_process();
 }
 
@@ -176,14 +162,24 @@ platform_err_t led_indicator_app_voice_stop(void)
     return ret;
 }
 
-platform_err_t led_indicator_app_remote_connected_set(uint8_t connected)
-{
-    if(0U == led_indicator_is_started)
-    {
-        return PLATFORM_ERR_HW;
+platform_err_t led_indicator_app_upgrade_start(uint32_t now_ms) {
+    s_upgrade_changed_ms = now_ms;
+    s_upgrade_is_on      = true;
+    return led_indicator_service_upgrade_set(s_upgrade_is_on);
+}
+
+platform_err_t led_indicator_app_upgrade_poll(uint32_t now_ms) {
+    if ((uint32_t)(now_ms - s_upgrade_changed_ms) < LED_INDICATOR_UPGRADE_TOGGLE_MS) {
+        return PLATFORM_ERR_OK;
     }
-    return bsp_led_set(BSP_LED_REMOTE,
-                       (0U != connected) ? BSP_LED_ON : BSP_LED_OFF);
+    s_upgrade_changed_ms = now_ms;
+    s_upgrade_is_on      = !s_upgrade_is_on;
+    return led_indicator_service_upgrade_set(s_upgrade_is_on);
+}
+
+platform_err_t led_indicator_app_upgrade_stop(void) {
+    s_upgrade_is_on = false;
+    return led_indicator_service_upgrade_set(s_upgrade_is_on);
 }
 
 /* end of file --------------------------------------------------------------*/

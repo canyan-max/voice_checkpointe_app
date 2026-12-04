@@ -158,6 +158,18 @@
             <InterruptsSub name="Interrupt_IDLE" value="TRUE"/>
         </Interrupts>
     </USART3>
+    <UART4>
+        <Mode>
+            <ModeSub name="Mode" value="Asynchronous"/>
+        </Mode>
+        <Parameters>
+            <ParametersSub name="BaudRate" value="9600"/>
+            <ParametersSub name="RealBaudRate" value="9600"/>
+        </Parameters>
+        <Interrupts>
+            <InterruptsSub name="Interrupt_IDLE" value="TRUE"/>
+        </Interrupts>
+    </UART4>
     <UART5>
         <Mode>
             <ModeSub name="Mode" value="Asynchronous"/>
@@ -248,6 +260,15 @@
             <ParametersSub name="Interrupt_HDT" value="ENABLE"/>
             <ParametersSub name="Interrupt_DTERR" value="ENABLE"/>
         </USART3_RX>
+        <UART4_RX>
+            <ParametersSub name="Instance" value="DMA1_Channel4"/>
+            <ParametersSub name="Mode" value="TRUE"/>
+            <ParametersSub name="SyncRequestCount" value="1"/>
+            <ParametersSub name="RequestCount" value="1"/>
+            <ParametersSub name="Interrupt_FDT" value="ENABLE"/>
+            <ParametersSub name="Interrupt_HDT" value="ENABLE"/>
+            <ParametersSub name="Interrupt_DTERR" value="ENABLE"/>
+        </UART4_RX>
     </DMA>
     <EDMA>
         <SPI1_TX>
@@ -283,10 +304,12 @@
         <USART3_IRQHandler>1;5;0;1;0;1</USART3_IRQHandler>
         <EXINT15_10_IRQHandler>1;5;0;1;0;1</EXINT15_10_IRQHandler>
         <SPI3_I2S3EXT_IRQHandler>0;5;0;1;0;0</SPI3_I2S3EXT_IRQHandler>
+        <UART4_IRQHandler>1;5;0;1;0;1</UART4_IRQHandler>
         <UART5_IRQHandler>0;5;0;1;0;0</UART5_IRQHandler>
         <DMA1_Channel1_IRQHandler>1;5;0;1;0;1</DMA1_Channel1_IRQHandler>
         <DMA1_Channel2_IRQHandler>1;5;0;1;0;1</DMA1_Channel2_IRQHandler>
         <DMA1_Channel3_IRQHandler>1;5;0;1;0;1</DMA1_Channel3_IRQHandler>
+        <DMA1_Channel4_IRQHandler>1;5;0;1;0;1</DMA1_Channel4_IRQHandler>
         <OTGFS2_WKUP_IRQHandler>0;5;0;1;0;0</OTGFS2_WKUP_IRQHandler>
         <OTGFS2_IRQHandler>1;5;0;1;0;1</OTGFS2_IRQHandler>
         <FPU_IRQHandler>0;5;0;1;0;0</FPU_IRQHandler>
@@ -295,14 +318,13 @@
         <SDIO2_IRQHandler>0;5;0;1;0;0</SDIO2_IRQHandler>
     </NVIC>
     <GPIO>
-        <ShowType>1</ShowType>
         <Signal SignalName="GPIO_Input" PinName="PE2">
             <Parameters name="GPIO_PullType_Set" value="GPIO_PULL_UP"/>
             <Parameters name="Label" value="KEY3_PE2"/>
         </Signal>
-        <Signal SignalName="GPIO_Input" PinName="PE3">
+        <Signal SignalName="GPIO_Output" PinName="PE3">
             <Parameters name="GPIO_PullType_Set" value="GPIO_PULL_UP"/>
-            <Parameters name="Label" value="KEY4_PE3"/>
+            <Parameters name="Label" value="EXOUT_EN2_PE3"/>
         </Signal>
         <Signal SignalName="GPIO_Input" PinName="PE4">
             <Parameters name="GPIO_PullType_Set" value="GPIO_PULL_UP"/>
@@ -374,7 +396,7 @@
         </Signal>
         <Signal SignalName="USART2_RX" PinName="PB0">
             <Parameters name="GPIO_PullType_Set" value="GPIO_PULL_UP"/>
-            <Parameters name="Label" value="USART2_RX_PB0"/>
+            <Parameters name="Label" value="UART2485_RX_PB0"/>
         </Signal>
         <Signal SignalName="QSPI1_SCK" PinName="PB1">
             <Parameters name="GPIO_DriverCapability" value="GPIO_DRIVE_STRENGTH_STRONGER"/>
@@ -384,13 +406,14 @@
             <Parameters name="Label" value="SPI3GT_MO_PB2"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PE7">
-            <Parameters name="Label" value="E27_RELOAD_PE7"/>
+            <Parameters name="Label" value="HUB_E_PE7"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PE8">
             <Parameters name="Label" value="E27_RESET_PE8"/>
         </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PE9">
-            <Parameters name="Label" value="DEBUG_SCOPE_PE9"/>
+        <Signal SignalName="UART4_RX" PinName="PE9">
+            <Parameters name="GPIO_PullType_Set" value="GPIO_PULL_UP"/>
+            <Parameters name="Label" value="UART4E27_RX_PE9"/>
         </Signal>
         <Signal SignalName="UART5_TX" PinName="PE10">
             <Parameters name="GPIO_PullType_Set" value="GPIO_PULL_UP"/>
@@ -401,8 +424,7 @@
             <Parameters name="Label" value="UART5_LOG_RX_PE11"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PE12">
-            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
-            <Parameters name="Label" value="LED1_REMOTE_PE12"/>
+            <Parameters name="Label" value="EXOUT_EN3_PE12"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PE13">
             <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
@@ -413,8 +435,7 @@
             <Parameters name="Label" value="LED3_BRCAT_PE14"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PE15">
-            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
-            <Parameters name="Label" value="LED4_RUN_PE15"/>
+            <Parameters name="Label" value="CAME_POWEN_PE15"/>
         </Signal>
         <Signal SignalName="USART3_TX" PinName="PB10">
             <Parameters name="GPIO_PullType_Set" value="GPIO_PULL_UP"/>
@@ -423,6 +444,10 @@
         <Signal SignalName="USART3_RX" PinName="PB11">
             <Parameters name="GPIO_PullType_Set" value="GPIO_PULL_UP"/>
             <Parameters name="Label" value="TTS_RX_PB11"/>
+        </Signal>
+        <Signal SignalName="UART4_TX" PinName="PH3">
+            <Parameters name="GPIO_PullType_Set" value="GPIO_PULL_UP"/>
+            <Parameters name="Label" value="UART4E27_TX_PH3"/>
         </Signal>
         <Signal SignalName="SPI3_SCK" PinName="PB12">
             <Parameters name="Label" value="SPI3GT_SCK_PB12"/>
@@ -479,7 +504,7 @@
         </Signal>
         <Signal SignalName="USART2_TX" PinName="PA8">
             <Parameters name="GPIO_PullType_Set" value="GPIO_PULL_UP"/>
-            <Parameters name="Label" value="USART2_TX_PA8"/>
+            <Parameters name="Label" value="UART2485_TX_PA8"/>
         </Signal>
         <Signal SignalName="USART1_TX" PinName="PA9">
             <Parameters name="GPIO_PullType_Set" value="GPIO_PULL_UP"/>
@@ -535,7 +560,7 @@
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PD4">
             <Parameters name="GPIO_DriverCapability" value="GPIO_DRIVE_STRENGTH_STRONGER"/>
-            <Parameters name="Label" value="HUB_E_PD4"/>
+            <Parameters name="Label" value="RS4852_RXEN_PD4"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PD5">
             <Parameters name="Label" value="HUB_LAT_PD5"/>
@@ -572,9 +597,9 @@
             <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
             <Parameters name="Label" value="TTS_RST_PB9"/>
         </Signal>
-        <Signal SignalName="GPIO_Input" PinName="PE0">
+        <Signal SignalName="GPIO_Output" PinName="PE0">
             <Parameters name="GPIO_PullType_Set" value="GPIO_PULL_UP"/>
-            <Parameters name="Label" value="KEY1_PE0"/>
+            <Parameters name="Label" value="EXOUT_EN1_PE0"/>
         </Signal>
         <Signal SignalName="GPIO_Input" PinName="PE1">
             <Parameters name="GPIO_PullType_Set" value="GPIO_PULL_UP"/>
@@ -606,7 +631,7 @@
     </ClockConfiguration>
     <PINInfo>
         <PinSub pinname="PE2" signalname="GPIO_Input" signaltype="3"/>
-        <PinSub pinname="PE3" signalname="GPIO_Input" signaltype="3"/>
+        <PinSub pinname="PE3" signalname="GPIO_Output" signaltype="3"/>
         <PinSub pinname="PE4" signalname="GPIO_Input" signaltype="3"/>
         <PinSub pinname="PE5" signalname="GPIO_Output" signaltype="3"/>
         <PinSub pinname="PE6" signalname="GPIO_Output" signaltype="3"/>
@@ -634,7 +659,7 @@
         <PinSub pinname="PB2/BOOT1" signalname="SPI3_MOSI" signaltype="3"/>
         <PinSub pinname="PE7" signalname="GPIO_Output" signaltype="3"/>
         <PinSub pinname="PE8" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PE9" signalname="GPIO_Output" signaltype="3"/>
+        <PinSub pinname="PE9" signalname="UART4_RX" signaltype="2"/>
         <PinSub pinname="PE10" signalname="UART5_TX" signaltype="2"/>
         <PinSub pinname="PE11" signalname="UART5_RX" signaltype="2"/>
         <PinSub pinname="PE12" signalname="GPIO_Output" signaltype="3"/>
@@ -643,6 +668,7 @@
         <PinSub pinname="PE15" signalname="GPIO_Output" signaltype="3"/>
         <PinSub pinname="PB10" signalname="USART3_TX" signaltype="3"/>
         <PinSub pinname="PB11" signalname="USART3_RX" signaltype="3"/>
+        <PinSub pinname="PH3" signalname="UART4_TX" signaltype="2"/>
         <PinSub pinname="PB12" signalname="SPI3_SCK" signaltype="3"/>
         <PinSub pinname="PB13" signalname="USB_OTGFS2_VBUS" signaltype="3"/>
         <PinSub pinname="PB14" signalname="USB_OTGFS2_D-" signaltype="2"/>
@@ -685,7 +711,7 @@
         <PinSub pinname="PB7" signalname="GPIO_Output" signaltype="3"/>
         <PinSub pinname="PB8" signalname="GPIO_Input" signaltype="3"/>
         <PinSub pinname="PB9" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PE0" signalname="GPIO_Input" signaltype="3"/>
+        <PinSub pinname="PE0" signalname="GPIO_Output" signaltype="3"/>
         <PinSub pinname="PE1" signalname="GPIO_Input" signaltype="3"/>
     </PINInfo>
     <ProjectInfomation>
@@ -729,5 +755,7 @@
         <RankSub RankNum="73" FixPosFlag="FALSE" FuncName="wk_i2c2_init" InstanceName="I2C2" CodeSection="i2c2 function" MainDoNotCallFlag="FALSE"/>
         <RankSub RankNum="99" FixPosFlag="FALSE" FuncName="wk_usb_app_init" InstanceName="USB_DEVICE/USB_HOST" CodeSection="usb_app_init" MainDoNotCallFlag="FALSE"/>
         <RankSub RankNum="79" FixPosFlag="FALSE" FuncName="wk_exint_config" InstanceName="EXINT" CodeSection="exint function" MainDoNotCallFlag="FALSE"/>
+        <RankSub RankNum="18" FixPosFlag="FALSE" FuncName="wk_dma1_channel4_init" InstanceName="DMA1_Channel4" CodeSection="dma1_channel4_init" MainDoNotCallFlag="FALSE"/>
+        <RankSub RankNum="50" FixPosFlag="FALSE" FuncName="wk_uart4_init" InstanceName="UART4" CodeSection="uart4 function" MainDoNotCallFlag="FALSE"/>
     </FunctionRankInfo>
 </Root>

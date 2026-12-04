@@ -1,6 +1,8 @@
 # USB / TF 卡固件升级：APP 与 Boot 交接记录
 
-更新日期：2026-12-02。USB 和 TF 卡签名升级已分别在板上跑通。当前版本按 SW2 只触发 TF 卡升级；USB 升级源码保留，运行入口暂时停用。两种入口共用 VCP2 验签、QSPI 暂存和 Boot 安装流程。USB 调试基线：APP `2948a23`；TF 卡接入沿用 Boot `a9a5d18`。
+更新日期：2026-12-03。USB 和 TF 卡签名升级已分别在旧板上跑通。USB 升级源码保留，运行入口暂时停用。两种入口共用 VCP2 验签、QSPI 暂存和 Boot 安装流程。APP 基线：USB `2948a23`，TF 卡 `3eb07f4`；Boot `a9a5d18`。
+
+新版板的 SW2、SW5 对应引脚已改为扩展输出。新版板测入口为长按 SW3 约 1 秒触发 TF 升级、长按 SW4 约 1 秒播放 MP3，短按 SW3/SW4 仍调音量。新版板流程待上板确认；以下实测记录来自旧板。
 
 ## 1. 当前板上验证
 
@@ -11,7 +13,7 @@
 | 包头不变、镜像内容被修改 | APP 通过包头验签，随后回读报 `SHA-256 mismatch`，未发布升级请求、未复位。换回原包后验证通过。 |
 | 签名与板上公钥不匹配 | APP 报 `signature rejected`，在暂存前拒绝。 |
 | U 盘拔插与升级后启动 | APP 可重新识别 U 盘；升级后 COMM、TF 检测、VTX 与 USB 正常就绪。升级任务栈实测最少剩余 819 字。 |
-| TF 卡升级、拔插后重新升级 | 实板初测通过。SW2 走 `TF_OTA`，暂存进行中拔卡尚未覆盖。 |
+| TF 卡升级、暂存中拔卡及重试 | 实板通过。暂存中拔卡后报 `card removed` 并退出；另一次读块失败只收到 400/512 字节，同样中止，未重启。重插并按 SW2 后，304384 字节包通过校验（CRC32 `B8297A4B`，7082 ms），APP 软复位，Boot 识别同镜像并跳过擦写，APP 正常启动。 |
 | SRAM 配置恢复 | 先把测试板设为其他 SRAM 档位，再启动带厂商流程的 Boot，实测能切回 384 KiB。`0x1FFFC010` 的 32 位回读为 `0xFFFFFD02`。 |
 
 ### Boot 启动、SRAM 与时钟
@@ -33,7 +35,7 @@
 
 QSPI 元数据格式为 V1，从 0x00E00000 起依次是四个 32 位小端字段：镜像字节数、CRC32、目标地址 0x08008000、提交字 0x3141544F。APP 暂存前先擦元数据；镜像写入并回读校验后才发布提交字。Boot 消费请求只把 0x00E0000C 处的提交字写零并回读，无需擦 QSPI 扇区。APP 下一次暂存仍负责擦该元数据扇区。
 
-支持 VCP2 的 APP 使用签名后的 `UPDATE.BIN`，放在 FAT32 TF 卡根目录。按 SW2，APP 检查包头和 Ed25519 签名后才搬运，QSPI 回读的 SHA-256 与签过的摘要一致后才发布请求并复位。QSPI 仍存放**链接到 0x08008000 的原始 APP 镜像**和镜像 CRC32，Boot 无需识别 VCP2，也不会验签。已经支持 VCP1 的 APP 可用 VCP1 首次迁移；装上 VCP2 APP 后，升级入口拒绝 VCP1。TF 升级与 MP3 互斥使用 `0:`；MP3 正在读卡时，等播放结束再按 SW2。包头定义见 [打包工具说明](../tools/firmware_packer/README.md)。
+支持 VCP2 的 APP 使用签名后的 `UPDATE.BIN`，放在 FAT32 TF 卡根目录。触发后，APP 检查包头和 Ed25519 签名，再搬运文件；QSPI 回读的 SHA-256 与签过的摘要一致后才发布请求并复位。QSPI 仍存放**链接到 0x08008000 的原始 APP 镜像**和镜像 CRC32，Boot 无需识别 VCP2，也不会验签。已经支持 VCP1 的 APP 可用 VCP1 首次迁移；装上 VCP2 APP 后，升级入口拒绝 VCP1。TF 升级与 MP3 互斥使用 `0:`；MP3 正在读卡时，等播放结束再触发升级。包头定义见 [打包工具说明](../tools/firmware_packer/README.md)。
 
 ## 3. Boot 安装顺序
 
@@ -51,7 +53,7 @@ QSPI 元数据格式为 V1，从 0x00E00000 起依次是四个 32 位小端字�
 
 | 层 | 文件及职责 |
 | --- | --- |
-| APP | `project/src/freertos_app.c` 把 SW2 和轮询接到 `project/src/tf_upgrade_port.c`，后者负责读卡、清理和软复位。USB 适配仍在 `project/src/usb_upgrade_port.c`。两者共用 `01_App/firmware_upgrade_app.c` 和 `02_Service/firmware_staging_service.c`。 |
+| APP | `project/src/freertos_app.c` 把按键和轮询接到 `project/src/tf_upgrade_port.c`，后者负责读卡、清理和软复位。USB 适配仍在 `project/src/usb_upgrade_port.c`。两者共用 `01_App/firmware_upgrade_app.c` 和 `02_Service/firmware_staging_service.c`。 |
 | Boot 入口 | project/src/main.c 初始化时钟和外设，提供毫秒计时、跳转前清理和留守清理回调；project/src/boot_startup.c 负责调用升级 Service、记录日志和跳转 APP。 |
 | Boot Service | 02_Service/boot_update_service.c 决定跳过、丢弃、安装或留在 Boot，负责 CRC32 和擦写顺序。 |
 | Boot Platform / Impl | 03_Platform/bsp/bsp_boot_storage.c 处理 QSPI NOR 命令；03_Platform/mcu_interface/boot_internal_flash.h 定义内部 Flash 接口；04_Impl/mcu_at32/at32f435_boot_internal_flash.c 限定擦写范围并调用原厂驱动。 |
@@ -60,7 +62,6 @@ QSPI 元数据格式为 V1，从 0x00E00000 起依次是四个 32 位小端字�
 
 - [ ] 烧录由当前 Boot 和 APP 重新合并的 HEX 并冷上电。空白新板（QSPI 元数据全 `FF`、QE 未置位）应走单线元数据读取，打印 `BOOT OTA no request` 并启动 APP。完成一次异镜像升级后再冷上电，确认请求已消费、不重复安装，并记录普通启动耗时。
 - [ ] 跨 Bank 2 的 USB 升级：APP 超过 480 KiB 前，用有效签名且在 `0x08080000` 及之后有实际镜像数据的异版本包，验证跨界擦写、回读 CRC32 和跳转。已验证 Bank 2 末尾保护扇区的擦写；跨 Bank 的整镜像安装尚未实测。
-- [ ] TF 卡暂存过程中拔卡：预期本次升级失败、不重启，重新插卡并按 SW2 后能重新升级。
 - [ ] 在可用烧录器恢复的测试板上验证安装中断电、QSPI 清标记失败。
 - RS485 和 4G 升级尚未接入。
 

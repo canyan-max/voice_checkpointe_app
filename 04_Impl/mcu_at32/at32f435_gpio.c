@@ -37,12 +37,9 @@ static const at32f435_gpio_cfg_t gpio_cfg[BOARD_GPIO_RESOURCE_NUM] =
     AT32F435_GPIO_CFG_ENTRY(TTS_RST),
     AT32F435_GPIO_CFG_ENTRY(TPA_SDZ),
     AT32F435_GPIO_CFG_ENTRY(TPA_MUTE),
-    AT32F435_GPIO_CFG_ENTRY(E27_RELOAD),
     AT32F435_GPIO_CFG_ENTRY(E27_RESET),
-    AT32F435_GPIO_CFG_ENTRY(LED1_REMOTE),
     AT32F435_GPIO_CFG_ENTRY(LED2_UPDATA),
     AT32F435_GPIO_CFG_ENTRY(LED3_BRCAT),
-    AT32F435_GPIO_CFG_ENTRY(LED4_RUN),
     AT32F435_GPIO_CFG_ENTRY(HUB_A),
     AT32F435_GPIO_CFG_ENTRY(HUB_B),
     AT32F435_GPIO_CFG_ENTRY(HUB_C),
@@ -65,10 +62,8 @@ static const at32f435_gpio_cfg_t gpio_cfg[BOARD_GPIO_RESOURCE_NUM] =
     AT32F435_GPIO_CFG_ENTRY(PIR_IN),
     AT32F435_GPIO_CFG_ENTRY(ALARM_IN),
     AT32F435_GPIO_CFG_ENTRY(TPA_FAULTZ),
-    AT32F435_GPIO_CFG_ENTRY(KEY1),
     AT32F435_GPIO_CFG_ENTRY(KEY2),
     AT32F435_GPIO_CFG_ENTRY(KEY3),
-    AT32F435_GPIO_CFG_ENTRY(KEY4),
     AT32F435_GPIO_CFG_ENTRY(TF_CD)
 };
 
@@ -81,7 +76,7 @@ _Static_assert((sizeof(gpio_cfg) / sizeof(gpio_cfg[0])) ==
 /* private  functions  ------------------------------------------------------*/
 static const at32f435_gpio_cfg_t *at32f435_gpio_get_cfg(plat_gpio_id_t id)
 {
-    if((uint32_t)id >= (uint32_t)BOARD_GPIO_RESOURCE_NUM)
+    if(((uint32_t)id >= (uint32_t)BOARD_GPIO_RESOURCE_NUM) || (NULL == gpio_cfg[id].p_port))
     {
         return NULL;
     }

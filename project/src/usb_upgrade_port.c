@@ -124,7 +124,7 @@ void usb_upgrade_port_request(void) {
 
     s_started_ms                                       = plat_tick_get_ms();
     fatfs_disk.is_initialized[USB_UPGRADE_DRIVE_INDEX] = 0U;
-    plat_log_i("USB_OTA SW2: mounting drive, stack_free=%lu words",
+    plat_log_i("USB_OTA mounting drive, stack_free=%lu words",
                (unsigned long)uxTaskGetStackHighWaterMark(NULL));
     /* FatFs registers the object even if immediate mounting fails. */
     s_mounted   = 1U;
@@ -188,7 +188,7 @@ void usb_upgrade_port_poll(void) {
         }
     } else if (0U == s_ready_reported && usb_upgrade_port_disk_ready(p_host)) {
         s_ready_reported = 1U;
-        plat_log_i("USB_OTA drive ready: press SW2 to stage UPDATE.BIN");
+        plat_log_i("USB_OTA drive ready: hold SW4 for OTA selection");
     }
 }
 

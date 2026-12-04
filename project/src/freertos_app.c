@@ -29,12 +29,39 @@
 #include "proto_checkpoint.h"
 #include "semphr.h"
 #include "firmware_upgrade_app.h"
-/* #include "usb_upgrade_port.h" */
+#include "usb_upgrade_port.h"
 #include "tf_upgrade_port.h"
 /* add user code end private includes */
 
 /* private typedef -----------------------------------------------------------*/
 /* add user code begin private typedef */
+typedef enum BOARD_UPGRADE_MENU_STATE_T {
+    BOARD_UPGRADE_MENU_IDLE = 0U,
+    BOARD_UPGRADE_MENU_WAIT_RELEASE,
+    BOARD_UPGRADE_MENU_SELECT,
+} board_upgrade_menu_state_t;
+
+typedef enum BOARD_UPGRADE_FEEDBACK_T {
+    BOARD_UPGRADE_FEEDBACK_NONE = 0U,
+    BOARD_UPGRADE_FEEDBACK_STARTED,
+    BOARD_UPGRADE_FEEDBACK_FAILED,
+} board_upgrade_feedback_t;
+
+typedef enum BOARD_UPGRADE_REQUEST_T {
+    BOARD_UPGRADE_REQUEST_TF = 1U,
+    BOARD_UPGRADE_REQUEST_USB,
+} board_upgrade_request_t;
+
+typedef struct BOARD_UPGRADE_MENU_T {
+    board_upgrade_menu_state_t state;
+    uint32_t                   since_ms;
+    uint8_t                    pressed_mask;
+    uint8_t                    request_pending;
+    uint8_t                    active;
+    board_upgrade_feedback_t   feedback;
+    uint32_t                   feedback_since_ms;
+    uint32_t                   feedback_attempt_ms;
+} board_upgrade_menu_t;
 
 /* add user code end private typedef */
 
@@ -44,10 +71,24 @@
 #define START_TEST_KEY_DEBOUNCE_MS         30U
 #define START_TEST_KEY_LONG_PRESS_MS     1000U
 #define START_TEST_KEY_DOUBLE_CLICK_MS    300U
-#define START_TEST_BUTTON_COUNT             3U
+#define START_TEST_BUTTON_COUNT             (2U)
+#define START_TEST_SW3_INDEX                (0U)
+#define START_TEST_SW4_INDEX                (1U)
+#define START_TEST_FIRST_SW                 (3U)
+#define START_TEST_FIRST_KEY                (2U)
 #define START_TEST_VOLUME_STEP              5U
 #define START_TEST_I2C_TIMEOUT_MS          100U
 #define START_TEST_4G_ENABLED               (0U)
+#define START_TEST_UPGRADE_MENU_TIMEOUT_MS   (10000U)
+#define START_TEST_UPGRADE_FEEDBACK_WAIT_MS  (8000U)
+#define START_TEST_UPGRADE_FEEDBACK_RETRY_MS (100U)
+
+#define BOARD_UPGRADE_TASK_STACK_WORDS (1536U)
+#define BOARD_UPGRADE_TASK_IDLE_MS (10U)
+#define BOARD_UPGRADE_TASK_ACTIVE_MS (1U)
+#define BOARD_UPGRADE_EVENT_STARTED (1UL << 0U)
+#define BOARD_UPGRADE_EVENT_START_FAILED (1UL << 1U)
+#define BOARD_UPGRADE_EVENT_RUN_FAILED (1UL << 2U)
 
 #define CHECKPOINT_FLASH_TIMEOUT_MS         (100U)
 #define CHECKPOINT_SAVE_QUIET_MS            (250U)
@@ -73,6 +114,10 @@ static uint8_t s_checkpoint_save_pending;
 static uint32_t s_checkpoint_save_since_ms;
 static uint32_t s_checkpoint_save_wait_ms;
 
+static StackType_t s_upgrade_task_stack[BOARD_UPGRADE_TASK_STACK_WORDS];
+static StaticTask_t s_upgrade_task_tcb;
+static TaskHandle_t s_upgrade_task;
+
 /* add user code end private variables */
 
 /* private function prototypes --------------------------------------------*/
@@ -82,6 +127,204 @@ static uint32_t s_checkpoint_save_wait_ms;
 
 /* private user code ---------------------------------------------------------*/
 /* add user code begin 0 */
+
+static uint8_t board_upgrade_is_active(void) {
+    return (0U != usb_upgrade_port_is_active() || 0U != tf_upgrade_port_is_active());
+}
+
+/* One task owns USB Host polling, both update ports and all upgrade App calls. */
+static void board_upgrade_task(void *p_context) {
+    const TaskHandle_t key_task = p_context;
+
+    for (;;) {
+        wk_usb_app_task();
+        const uint8_t was_active = board_upgrade_is_active();
+        usb_upgrade_port_poll();
+        tf_upgrade_port_poll();
+        const uint8_t active = board_upgrade_is_active();
+
+        /* Success resets the MCU from the port. Returning idle means failure. */
+        if (0U != was_active && 0U == active) {
+            (void)xTaskNotify(key_task, BOARD_UPGRADE_EVENT_RUN_FAILED, eSetBits);
+        }
+
+        uint32_t request = 0U;
+        const TickType_t wait_ticks = pdMS_TO_TICKS(
+            (0U != active) ? BOARD_UPGRADE_TASK_ACTIVE_MS : BOARD_UPGRADE_TASK_IDLE_MS);
+        if (pdTRUE != xTaskNotifyWait(0U, UINT32_MAX, &request, wait_ticks)) {
+            continue;
+        }
+
+        if (BOARD_UPGRADE_REQUEST_TF == request) {
+            tf_upgrade_port_request();
+        } else if (BOARD_UPGRADE_REQUEST_USB == request) {
+            usb_upgrade_port_request();
+        }
+        const uint32_t result = (0U != board_upgrade_is_active()) ?
+                                    BOARD_UPGRADE_EVENT_STARTED : BOARD_UPGRADE_EVENT_START_FAILED;
+        (void)xTaskNotify(key_task, result, eSetBits);
+    }
+}
+
+static void board_upgrade_feedback_set(board_upgrade_menu_t *p_menu,
+                                       board_upgrade_feedback_t feedback,
+                                       uint32_t now_ms) {
+    p_menu->feedback            = feedback;
+    p_menu->feedback_since_ms   = now_ms;
+    p_menu->feedback_attempt_ms = now_ms - START_TEST_UPGRADE_FEEDBACK_RETRY_MS;
+}
+
+static void board_upgrade_feedback_poll(board_upgrade_menu_t *p_menu, uint32_t now_ms) {
+    static const uint8_t s_started_gbk[] = {
+        0xC9U, 0xFDU, 0xBCU, 0xB6U, 0xBFU, 0xAAU, 0xCAU, 0xBCU, 0xA1U, 0xA3U,
+    };
+    static const uint8_t s_failed_gbk[] = {
+        0xC9U, 0xFDU, 0xBCU, 0xB6U, 0xCAU, 0xA7U, 0xB0U, 0xDCU, 0xA1U, 0xA3U,
+    };
+
+    if (BOARD_UPGRADE_FEEDBACK_NONE == p_menu->feedback) {
+        return;
+    }
+    if ((uint32_t)(now_ms - p_menu->feedback_since_ms) >= START_TEST_UPGRADE_FEEDBACK_WAIT_MS) {
+        p_menu->feedback = BOARD_UPGRADE_FEEDBACK_NONE;
+        plat_log_w("OTA feedback skipped: player busy");
+        return;
+    }
+    if ((uint32_t)(now_ms - p_menu->feedback_attempt_ms) < START_TEST_UPGRADE_FEEDBACK_RETRY_MS) {
+        return;
+    }
+    p_menu->feedback_attempt_ms = now_ms;
+
+    const uint8_t *p_text = s_started_gbk;
+    uint16_t size         = sizeof(s_started_gbk);
+    if (BOARD_UPGRADE_FEEDBACK_FAILED == p_menu->feedback) {
+        p_text = s_failed_gbk;
+        size   = sizeof(s_failed_gbk);
+    }
+    const platform_err_t ret =
+        audio_playback_app_voice_speak(BSP_VOICE_SYNTHESIS_ENCODING_GBK, p_text, size);
+    if (PLATFORM_ERR_BUSY != ret) {
+        p_menu->feedback = BOARD_UPGRADE_FEEDBACK_NONE;
+        if (PLATFORM_ERR_OK != ret) {
+            plat_log_w("OTA feedback not queued: ret=%d", (int)ret);
+        }
+    }
+}
+
+static void board_upgrade_menu_start_failed(board_upgrade_menu_t *p_menu, uint32_t now_ms) {
+    p_menu->since_ms = now_ms;
+    board_upgrade_feedback_set(p_menu, BOARD_UPGRADE_FEEDBACK_FAILED, now_ms);
+    plat_log_i("OTA select again: click SW3=TF, click SW4=USB");
+}
+
+static void board_upgrade_menu_update(board_upgrade_menu_t *p_menu, uint32_t now_ms) {
+    uint32_t events = 0U;
+    if (pdTRUE == xTaskNotifyWait(0U, UINT32_MAX, &events, 0U)) {
+        p_menu->request_pending = 0U;
+
+        if (0U != (events & BOARD_UPGRADE_EVENT_STARTED)) {
+            p_menu->active = 1U;
+            p_menu->state  = BOARD_UPGRADE_MENU_IDLE;
+            board_upgrade_feedback_set(p_menu, BOARD_UPGRADE_FEEDBACK_STARTED, now_ms);
+        }
+        if (0U != (events & BOARD_UPGRADE_EVENT_RUN_FAILED)) {
+            p_menu->active = 0U;
+            board_upgrade_feedback_set(p_menu, BOARD_UPGRADE_FEEDBACK_FAILED, now_ms);
+        } else if (0U != (events & BOARD_UPGRADE_EVENT_START_FAILED)) {
+            board_upgrade_menu_start_failed(p_menu, now_ms);
+        }
+    }
+
+    board_upgrade_feedback_poll(p_menu, now_ms);
+}
+
+static void board_upgrade_menu_prompt(void) {
+    /* GBK: 短按三号键选择存储卡，短按四号键选择优盘。 */
+    static const uint8_t s_voice_gbk[] = {
+        0xB6U, 0xCCU, 0xB0U, 0xB4U, 0xC8U, 0xFDU, 0xBAU, 0xC5U, 0xBCU, 0xFCU, 0xD1U,
+        0xA1U, 0xD4U, 0xF1U, 0xB4U, 0xE6U, 0xB4U, 0xA2U, 0xBFU, 0xA8U, 0xA3U, 0xACU,
+        0xB6U, 0xCCU, 0xB0U, 0xB4U, 0xCBU, 0xC4U, 0xBAU, 0xC5U, 0xBCU, 0xFCU, 0xD1U,
+        0xA1U, 0xD4U, 0xF1U, 0xD3U, 0xC5U, 0xC5U, 0xCCU, 0xA1U, 0xA3U,
+    };
+    static const uint8_t s_caption[] = "SW3: TF / SW4: USB";
+    const audio_playback_voice_request_t request = {
+        .encoding      = BSP_VOICE_SYNTHESIS_ENCODING_GBK,
+        .p_text        = s_voice_gbk,
+        .text_size     = sizeof(s_voice_gbk),
+        .repeat_count  = 1U,
+        .p_caption_gbk = s_caption,
+        .caption_size  = sizeof(s_caption) - 1U,
+        .caption_cycles = 1U,
+    };
+    const platform_err_t ret = audio_playback_app_voice_request(&request);
+    if (PLATFORM_ERR_OK != ret) {
+        plat_log_w("OTA prompt not queued: ret=%d", (int)ret);
+    }
+}
+
+static void board_upgrade_menu_poll(board_upgrade_menu_t *p_menu, uint32_t now_ms) {
+    if (0U == p_menu->request_pending && BOARD_UPGRADE_MENU_IDLE != p_menu->state &&
+        (uint32_t)(now_ms - p_menu->since_ms) >= START_TEST_UPGRADE_MENU_TIMEOUT_MS) {
+        p_menu->state = BOARD_UPGRADE_MENU_IDLE;
+        plat_log_i("OTA selection timed out");
+    }
+}
+
+/* Return nonzero when the upgrade menu owns the key event. */
+static uint8_t board_upgrade_menu_handle(board_upgrade_menu_t *p_menu,
+                                         uint8_t button_index,
+                                         button_event_t event,
+                                         uint32_t now_ms) {
+    if (0U != p_menu->request_pending || 0U != p_menu->active) {
+        return 1U;
+    }
+
+    const uint8_t sw4 = (START_TEST_SW4_INDEX == button_index);
+    if (BOARD_UPGRADE_MENU_IDLE == p_menu->state) {
+        if (0U == sw4 || BUTTON_EVENT_LONG_PRESS != event) {
+            return 0U;
+        }
+        p_menu->state        = BOARD_UPGRADE_MENU_WAIT_RELEASE;
+        p_menu->since_ms     = now_ms;
+        p_menu->pressed_mask = 0U;
+        p_menu->feedback     = BOARD_UPGRADE_FEEDBACK_NONE;
+        return 1U;
+    }
+
+    if (BOARD_UPGRADE_MENU_WAIT_RELEASE == p_menu->state) {
+        if (0U != sw4 && BUTTON_EVENT_RELEASE == event) {
+            p_menu->state    = BOARD_UPGRADE_MENU_SELECT;
+            p_menu->since_ms = now_ms;
+            plat_log_i("OTA select: click SW3=TF, click SW4=USB, hold SW4=cancel");
+            board_upgrade_menu_prompt();
+        }
+        return 1U;
+    }
+
+    const uint8_t button_mask = (uint8_t)(1U << button_index);
+    if (BUTTON_EVENT_PRESS == event) {
+        p_menu->pressed_mask |= button_mask;
+    } else if (BUTTON_EVENT_LONG_PRESS == event) {
+        p_menu->pressed_mask &= (uint8_t)~button_mask;
+        if (0U != sw4) {
+            p_menu->state = BOARD_UPGRADE_MENU_IDLE;
+            plat_log_i("OTA selection canceled");
+        }
+    } else if (BUTTON_EVENT_DOUBLE_CLICK == event) {
+        p_menu->pressed_mask &= (uint8_t)~button_mask;
+    } else if (BUTTON_EVENT_CLICK == event && 0U != (p_menu->pressed_mask & button_mask)) {
+        p_menu->pressed_mask = 0U;
+        const board_upgrade_request_t request =
+            (0U != sw4) ? BOARD_UPGRADE_REQUEST_USB : BOARD_UPGRADE_REQUEST_TF;
+        if (NULL != s_upgrade_task &&
+            pdPASS == xTaskNotify(s_upgrade_task, (uint32_t)request, eSetValueWithoutOverwrite)) {
+            p_menu->request_pending = 1U;
+        } else {
+            board_upgrade_menu_start_failed(p_menu, now_ms);
+        }
+    }
+    return 1U;
+}
 
 static void checkpoint_storage_init(void)
 {
@@ -525,11 +768,11 @@ void start_or_test_f(void *pvParameters)
   uint8_t volume_level = AUDIO_VOLUME_SERVICE_LEVEL_DEFAULT;
   audio_volume_service_t volume_service;
   button_t buttons[START_TEST_BUTTON_COUNT];
+  board_upgrade_menu_t upgrade_menu = {0};
   uint8_t button_ready[START_TEST_BUTTON_COUNT] = {0U};
   uint8_t gpio_error_logged[START_TEST_BUTTON_COUNT] = {0U};
   static const plat_gpio_id_t button_gpio[START_TEST_BUTTON_COUNT] =
   {
-    BOARD_GPIO_KEY1,
     BOARD_GPIO_KEY2,
     BOARD_GPIO_KEY3
   };
@@ -539,17 +782,14 @@ void start_or_test_f(void *pvParameters)
     START_TEST_KEY_LONG_PRESS_MS,
     START_TEST_KEY_DOUBLE_CLICK_MS
   };
-#if START_TEST_4G_ENABLED
-  /* Temporary input: future RS485 supplies this ID through the same App API. */
-  static const uint8_t remote_modem_test_id[] = "kvt9dxr84qrryr1z";
-#endif
   (void)pvParameters;
 
   /* add user code end start_or_test_f 0 */
 
   /* add user code begin start_or_test_f 2 */
   log_ret = plat_log_init();
-  plat_log_e("NEWSAPP");
+  plat_log_e("NEWAPP");
+//  plat_log_e("OLDAPP");
   gpio_irq_test_init();
   p_qspi_lock = xSemaphoreCreateMutexStatic(&s_qspi_lock_storage);
   if (NULL == p_qspi_lock)
@@ -569,7 +809,7 @@ void start_or_test_f(void *pvParameters)
   plat_log_i("TF_CD_TEST app init ret=%d, debounce=50 ms",
              (int)sd_card_presence_app_init());
   sd_card_presence_app_poll();
-  plat_log_i("TF_OTA enabled: FAT32 UPDATE.BIN -> QSPI, SW2=start");
+  plat_log_i("Board keys: SW3/SW4 click=volume, hold SW3=MP3, hold SW4=OTA selection");
   plat_log_i("Audio MP3 application start, log_init=%d", (int32_t)log_ret);
   volume_ret = audio_volume_service_init(&volume_service,
                                          START_TEST_I2C_TIMEOUT_MS);
@@ -648,26 +888,30 @@ void start_or_test_f(void *pvParameters)
     if(0U == button_ready[button_index])
     {
       plat_log_e("SW%d (KEY%d) init failed",
-                 (int32_t)(button_index + 2U),
-                 (int32_t)(button_index + 1U));
+                 (int32_t)(button_index + START_TEST_FIRST_SW),
+                 (int32_t)(button_index + START_TEST_FIRST_KEY));
     }
   }
+  /* Start after the shared flash lock, card detection and audio are ready. */
+  s_upgrade_task = xTaskCreateStatic(board_upgrade_task, "firmware_upgrade",
+                                     BOARD_UPGRADE_TASK_STACK_WORDS, xTaskGetCurrentTaskHandle(),
+                                     tskIDLE_PRIORITY, s_upgrade_task_stack, &s_upgrade_task_tcb);
+  if (NULL == s_upgrade_task)
+  {
+    plat_log_e("OTA task unavailable");
+  }
+
   /* add user code end start_or_test_f 2 */
 
   /* Infinite loop */
   while(1)
   {
-    /* when use usb,the function wk_usb_app_task() will be generated,
-       which is the usb application layer code that users can improve themselves */
-    wk_usb_app_task();
-
   /* add user code begin start_or_test_f 1 */
     gpio_irq_test_poll();
     sd_card_presence_app_poll();
-    /* usb_upgrade_port_poll(); */
-    tf_upgrade_port_poll();
-
     now_ms = plat_tick_get_ms();
+    board_upgrade_menu_update(&upgrade_menu, now_ms);
+    board_upgrade_menu_poll(&upgrade_menu, now_ms);
     for(button_index = 0U;
         button_index < START_TEST_BUTTON_COUNT;
         button_index++)
@@ -683,8 +927,8 @@ void start_or_test_f(void *pvParameters)
         if(0U == gpio_error_logged[button_index])
         {
           plat_log_e("SW%d (KEY%d) read failed, ret=%d",
-                     (int32_t)(button_index + 2U),
-                     (int32_t)(button_index + 1U),
+                     (int32_t)(button_index + START_TEST_FIRST_SW),
+                     (int32_t)(button_index + START_TEST_FIRST_KEY),
                      (int32_t)gpio_ret);
           gpio_error_logged[button_index] = 1U;
         }
@@ -699,38 +943,34 @@ void start_or_test_f(void *pvParameters)
       if(BUTTON_STATUS_OK != button_ret)
       {
         plat_log_e("SW%d (KEY%d) update failed, ret=%d",
-                   (int32_t)(button_index + 2U),
-                   (int32_t)(button_index + 1U),
+                   (int32_t)(button_index + START_TEST_FIRST_SW),
+                   (int32_t)(button_index + START_TEST_FIRST_KEY),
                    (int32_t)button_ret);
         button_ready[button_index] = 0U;
         continue;
       }
 
-#if START_TEST_4G_ENABLED
-      if((2U == button_index) &&
-         (BUTTON_EVENT_LONG_PRESS == button_event))
-      {
-        platform_err_t modem_ret;
-
-        modem_ret = remote_modem_app_config_request(remote_modem_test_id,
-            (uint16_t)(sizeof(remote_modem_test_id) - 1U));
-        plat_log_i("SW4 4G config request accepted=%u ret=%d, test stack free=%lu words",
-                   (unsigned int)(PLATFORM_ERR_OK == modem_ret), (int32_t)modem_ret,
-                   (unsigned long)uxTaskGetStackHighWaterMark(NULL));
-        continue;
-      }
-#endif
-      if(BUTTON_EVENT_PRESS != button_event)
+      if (BUTTON_EVENT_NONE == button_event ||
+          0U != board_upgrade_menu_handle(&upgrade_menu, button_index, button_event, now_ms))
       {
         continue;
       }
 
-      if(0U == button_index)
+      if (BUTTON_EVENT_LONG_PRESS == button_event)
       {
-        /* usb_upgrade_port_request(); */
-        tf_upgrade_port_request();
+        const platform_err_t mp3_ret = audio_playback_app_play_default();
+        if (PLATFORM_ERR_OK == mp3_ret)
+        {
+          plat_log_i("SW3 MP3 request queued");
+        }
+        else
+        {
+          plat_log_w("SW3 MP3 request rejected: ret=%d", (int)mp3_ret);
+        }
+        continue;
       }
-      else
+
+      if (BUTTON_EVENT_CLICK == button_event)
       {
         int8_t volume_step;
 
@@ -749,14 +989,14 @@ void start_or_test_f(void *pvParameters)
             volume_ready = 1U;
           }
           plat_log_i("SW%u audio volume retry init ret=%d, volume=%u%%",
-                     (unsigned int)(button_index + 2U),
+                     (unsigned int)(button_index + START_TEST_FIRST_SW),
                      (int32_t)volume_ret,
                      (unsigned int)volume_level);
         }
 
         if(0U != volume_ready)
         {
-          volume_step = (1U == button_index) ?
+          volume_step = (START_TEST_SW3_INDEX == button_index) ?
                         -(int8_t)START_TEST_VOLUME_STEP :
                         (int8_t)START_TEST_VOLUME_STEP;
           volume_ret = audio_volume_service_step(
@@ -769,7 +1009,7 @@ void start_or_test_f(void *pvParameters)
             volume_ready = 0U;
           }
           plat_log_i("SW%u audio volume step=%d ret=%d, volume=%u%%",
-                     (unsigned int)(button_index + 2U),
+                     (unsigned int)(button_index + START_TEST_FIRST_SW),
                      (int32_t)volume_step,
                      (int32_t)volume_ret,
                      (unsigned int)volume_level);
@@ -777,8 +1017,7 @@ void start_or_test_f(void *pvParameters)
       }
     }
 
-    /* vTaskDelay(usb_upgrade_port_is_active() ? 1U : pdMS_TO_TICKS(START_TEST_KEY_POLL_MS)); */
-    vTaskDelay(tf_upgrade_port_is_active() ? 1U : pdMS_TO_TICKS(START_TEST_KEY_POLL_MS));
+    vTaskDelay(pdMS_TO_TICKS(START_TEST_KEY_POLL_MS));
 
   /* add user code end start_or_test_f 1 */
   }

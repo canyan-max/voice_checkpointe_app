@@ -6,7 +6,6 @@
 #include "queue.h"
 #include "plat_sys.h"
 #include "plat_log.h"
-#include "led_indicator_app.h"
 #include "remote_modem_app.h"
 #define REMOTE_TASK_STACK_WORDS 1024U
 #define REMOTE_TASK_POLL_MS 10U
@@ -40,7 +39,7 @@ static uint8_t                   remote_backend_ready;
 static uint8_t                   remote_rx_data[REMOTE_RX_CHUNK_SIZE];
 static remote_command_t
                       remote_active_command; /* owner-only dequeue/TX storage */
-static uint8_t        remote_led_connected = 0xFFU;
+static uint8_t        s_remote_link_connected = 0xFFU;
 static uint32_t       remote_received_bytes;
 static uint8_t        remote_rx_trace_count;
 static uint8_t        remote_test_line[REMOTE_MODEM_APP_SEND_MAX_SIZE];
@@ -75,16 +74,10 @@ static void remote_link_update(void)
     uint8_t connected = (uint8_t)((REMOTE_MODEM_MODE_NORMAL ==
                                    remote_service.status.mode) &&
                                   (0U != remote_service.status.connected));
-    if(connected != remote_led_connected)
+    if (connected != s_remote_link_connected)
     {
-        platform_err_t result = led_indicator_app_remote_connected_set(
-            connected);
-        if(PLATFORM_ERR_OK == result)
-        {
-            remote_led_connected = connected;
-            plat_log_i("4G platform link %s",
-                       (0U != connected) ? "connected" : "disconnected");
-        }
+        s_remote_link_connected = connected;
+        plat_log_i("4G platform link %s", (0U != connected) ? "connected" : "disconnected");
     }
 }
 static void remote_command_handle(uint32_t now_ms)

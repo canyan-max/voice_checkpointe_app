@@ -77,11 +77,19 @@
 
 ### QSPI Flash 与 LittleFS
 
-- 板载存储芯片按实际丝印确认为 HG25Q128B，容量16 MiB，JEDEC ID为`C2 20 18`。
 - QSPI1当前工作频率48 MHz（144 MHz / 3）。
-- 普通命令、编程和擦除采用1-1-1；数据读取采用1-1-4，Quad Enable掉电保持已验证。
+- 两种料的编程和擦除都用 1-1-1。APP 四线兼容表：
+
+| 板上器件 | JEDEC ID | QE 操作与四线放行条件 | 板测状态 |
+| --- | --- | --- | --- |
+| 旧板 HG25Q128B | `C2 20 18` | SR1 bit 6，沿用旧版初始化 | 四线读取已验证 |
+| 新版 GD | `C8 40 18` | QER=6，SR2 bit 1；SFDP 参数、QE 回读和同地址单线/四线比对均通过后启用 | 单线保存、掉电读回和 TF 升级通过；四线切换及配置读回通过，启用四线的 APP 发起 TF 升级后，Boot 单线安装并成功跳转，设备 ID 保留 |
+
+- GD 板 TF 升级实测：`NEWSAPP` 暂存并校验 306,056 字节（CRC `16FD2D0F`）耗时 7,328 ms；Boot 安装并校验耗时 6,187 ms，跳转到 `OLDAPP` 后读回设备 ID `05`。
+
+- 新料的四线读如果也是 `0x6B / 1-1-4 / mode=0 / wait=8`，且 QE 操作能复用，确认后在 `spi_nor.c` 的 `s_quad_parts` 补 JEDEC ID、QER 和对应的 QE 函数。未知 ID 通过 SFDP 几何检查后用单线，不写 QE。新料需验证读写、掉电读回和 TF 升级后再列为已验证；同 ID 不保证能区分实物，产测同时记录丝印或物料批次。
 - 已验证整扇区16页编程、4 MiB重复读取校验和测试扇区擦除恢复。
-- 已建立从`plat_qspi`、HG25Q128B驱动到`bsp_storage_flash`的完整阻塞式访问链路。
+- 已建立从`plat_qspi`、`spi_nor`驱动到`bsp_storage_flash`的完整阻塞式访问链路。
 - LittleFS保持第三方源码不修改，通过独立`lfs_config.h`关闭动态内存、调试输出和断言。
 - `storage_filesystem_service`持有LittleFS实例、静态缓存、挂载状态及单个打开文件，不依赖RTOS；BSP只负责裸Flash读、写和擦除。
 - 当前外部Flash分区固定为：
