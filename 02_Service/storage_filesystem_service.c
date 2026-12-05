@@ -27,6 +27,13 @@ static uint8_t storage_filesystem_lookahead_buffer
     [STORAGE_FILESYSTEM_SERVICE_LOOKAHEAD_SIZE];
 static uint8_t
     storage_filesystem_file_buffer[STORAGE_FILESYSTEM_SERVICE_CACHE_SIZE];
+/* Shared by streaming playback and import, independent of config I/O. */
+static uint8_t s_stream_cache[STORAGE_FILESYSTEM_SERVICE_CACHE_SIZE];
+static lfs_file_t s_stream_file;
+static uint8_t s_reader_open;
+static const char *p_stream_temp_path;
+static const struct lfs_file_config s_stream_config = {.buffer = s_stream_cache};
+
 static lfs_t      storage_filesystem;
 static lfs_file_t storage_filesystem_file;
 static uint32_t   storage_filesystem_timeout_ms;
@@ -102,6 +109,9 @@ storage_filesystem_service_ret_from_lfs(int ret)
             return STORAGE_FILESYSTEM_SERVICE_RET_OK;
         case LFS_ERR_INVAL:
             return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+        case LFS_ERR_NOSPC:
+            return STORAGE_FILESYSTEM_SERVICE_RET_NO_SPACE;
+        case LFS_ERR_NOATTR:
         case LFS_ERR_NOENT:
             return STORAGE_FILESYSTEM_SERVICE_RET_NOT_FOUND;
         case LFS_ERR_CORRUPT:
@@ -311,7 +321,8 @@ storage_filesystem_service_ret_t storage_filesystem_service_deinit(void)
     int ret;
 
     if((0U == storage_filesystem_mounted) ||
-       (0U != storage_filesystem_file_opened))
+       (0U != storage_filesystem_file_opened) || (NULL != p_stream_temp_path) ||
+       (0U != s_reader_open))
     {
         return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
     }
@@ -379,6 +390,31 @@ storage_filesystem_service_file_size_get(uint32_t *p_size)
     }
     *p_size = (uint32_t)size;
     return STORAGE_FILESYSTEM_SERVICE_RET_OK;
+}
+
+storage_filesystem_service_ret_t storage_filesystem_service_directory_visit_files(
+    const char *p_path, storage_filesystem_service_file_visitor_t pf_visit, void *p_context) {
+    if (NULL == p_path || NULL == pf_visit) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    if (0U == storage_filesystem_mounted) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+
+    lfs_dir_t       directory = {0};
+    struct lfs_info info      = {0};
+    int             ret       = lfs_dir_open(&storage_filesystem, &directory, p_path);
+    if (LFS_ERR_OK != ret) {
+        return storage_filesystem_service_ret_from_lfs(ret);
+    }
+
+    while ((ret = lfs_dir_read(&storage_filesystem, &directory, &info)) > 0) {
+        if (LFS_TYPE_REG == info.type) {
+            pf_visit(info.name, p_context);
+        }
+    }
+    const int close_ret = lfs_dir_close(&storage_filesystem, &directory);
+    return storage_filesystem_service_ret_from_lfs((LFS_ERR_OK == ret) ? close_ret : ret);
 }
 
 storage_filesystem_service_ret_t storage_filesystem_service_file_read(
@@ -461,4 +497,167 @@ storage_filesystem_service_ret_t storage_filesystem_service_file_replace(const c
     }
     return storage_filesystem_service_ret_from_lfs(
         lfs_rename(&storage_filesystem, p_source, p_destination));
+}
+
+storage_filesystem_service_ret_t storage_filesystem_service_directory_ensure(const char *p_path) {
+    if (NULL == p_path) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    if (0U == storage_filesystem_mounted) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+
+    int ret = lfs_mkdir(&storage_filesystem, p_path);
+    if (LFS_ERR_EXIST == ret) {
+        struct lfs_info info = {0};
+        ret = lfs_stat(&storage_filesystem, p_path, &info);
+        if (LFS_ERR_OK == ret && LFS_TYPE_DIR != info.type) {
+            return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+        }
+    }
+    return storage_filesystem_service_ret_from_lfs(ret);
+}
+
+storage_filesystem_service_ret_t storage_filesystem_service_stream_open(const char *p_temp_path) {
+    if (NULL == p_temp_path) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    if (0U == storage_filesystem_mounted || NULL != p_stream_temp_path) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+    if (0U != s_reader_open) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_BUSY;
+    }
+
+    const int ret = lfs_file_opencfg(&storage_filesystem, &s_stream_file, p_temp_path,
+                                    LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC, &s_stream_config);
+    if (LFS_ERR_OK == ret) {
+        p_stream_temp_path = p_temp_path;
+    }
+    return storage_filesystem_service_ret_from_lfs(ret);
+}
+
+storage_filesystem_service_ret_t storage_filesystem_service_stream_write(const uint8_t *p_data,
+                                                                         uint32_t size) {
+    if (NULL == p_data || 0U == size || size > LFS_FILE_MAX) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    if (NULL == p_stream_temp_path) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+
+    const lfs_ssize_t written = lfs_file_write(&storage_filesystem, &s_stream_file, p_data, size);
+    if (written < 0) {
+        return storage_filesystem_service_ret_from_lfs(written);
+    }
+    return ((uint32_t)written == size) ? STORAGE_FILESYSTEM_SERVICE_RET_OK :
+                                        STORAGE_FILESYSTEM_SERVICE_RET_HW;
+}
+
+storage_filesystem_service_ret_t storage_filesystem_service_stream_finish(
+    const char *p_destination, uint8_t attribute, const uint8_t *p_data, uint32_t size) {
+    if (NULL == p_stream_temp_path) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+    const char *p_temp_path = p_stream_temp_path;
+    p_stream_temp_path = NULL;
+    int ret = lfs_file_close(&storage_filesystem, &s_stream_file);
+    if (NULL != p_destination && LFS_ERR_OK == ret) {
+        if (NULL == p_data || 0U == size || size > LFS_ATTR_MAX) {
+            ret = LFS_ERR_INVAL;
+        } else {
+            ret = lfs_setattr(&storage_filesystem, p_temp_path, attribute, p_data, size);
+        }
+        if (LFS_ERR_OK == ret) {
+            ret = lfs_rename(&storage_filesystem, p_temp_path, p_destination);
+        }
+    }
+    if (NULL == p_destination || LFS_ERR_OK != ret) {
+        const int remove_ret = lfs_remove(&storage_filesystem, p_temp_path);
+        if (LFS_ERR_OK == ret && LFS_ERR_NOENT != remove_ret) {
+            ret = remove_ret;
+        }
+    }
+    return storage_filesystem_service_ret_from_lfs(ret);
+}
+
+storage_filesystem_service_ret_t storage_filesystem_service_attribute_read(
+    const char *p_path, uint8_t attribute, uint8_t *p_data, uint32_t capacity, uint32_t *p_size) {
+    if (NULL == p_path || NULL == p_data || 0U == capacity || NULL == p_size) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    *p_size = 0U;
+    if (0U == storage_filesystem_mounted) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+    const lfs_ssize_t size = lfs_getattr(&storage_filesystem, p_path, attribute, p_data, capacity);
+    if (size < 0) {
+        return storage_filesystem_service_ret_from_lfs(size);
+    }
+    if ((uint32_t)size > capacity) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    *p_size = (uint32_t)size;
+    return STORAGE_FILESYSTEM_SERVICE_RET_OK;
+}
+
+storage_filesystem_service_ret_t storage_filesystem_service_reader_open(const char *p_path) {
+    if (NULL == p_path) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    if (0U == storage_filesystem_mounted) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+    if (0U != s_reader_open || NULL != p_stream_temp_path) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_BUSY;
+    }
+    const int ret = lfs_file_opencfg(&storage_filesystem, &s_stream_file, p_path, LFS_O_RDONLY,
+                                     &s_stream_config);
+    if (LFS_ERR_OK == ret) {
+        s_reader_open = 1U;
+    }
+    return storage_filesystem_service_ret_from_lfs(ret);
+}
+
+storage_filesystem_service_ret_t
+storage_filesystem_service_reader_read(uint8_t *p_data, uint32_t capacity, uint32_t *p_read_size) {
+    if (NULL == p_data || NULL == p_read_size || 0U == capacity || capacity > LFS_FILE_MAX) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    *p_read_size = 0U;
+    if (0U == s_reader_open) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+    const lfs_ssize_t size = lfs_file_read(&storage_filesystem, &s_stream_file, p_data, capacity);
+    if (size < 0) {
+        return storage_filesystem_service_ret_from_lfs((int)size);
+    }
+    *p_read_size = (uint32_t)size;
+    return STORAGE_FILESYSTEM_SERVICE_RET_OK;
+}
+
+storage_filesystem_service_ret_t storage_filesystem_service_reader_seek(uint32_t offset) {
+    if (0U == s_reader_open) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+    const lfs_soff_t size = lfs_file_size(&storage_filesystem, &s_stream_file);
+    if (size < 0) {
+        return storage_filesystem_service_ret_from_lfs((int)size);
+    }
+    if (offset > (uint32_t)size) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    const lfs_soff_t position = lfs_file_seek(&storage_filesystem, &s_stream_file,
+                                              (lfs_soff_t)offset, LFS_SEEK_SET);
+    return (position < 0) ? storage_filesystem_service_ret_from_lfs((int)position)
+                          : STORAGE_FILESYSTEM_SERVICE_RET_OK;
+}
+
+storage_filesystem_service_ret_t storage_filesystem_service_reader_close(void) {
+    if (0U == s_reader_open) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+    const int ret = lfs_file_close(&storage_filesystem, &s_stream_file);
+    s_reader_open = 0U;
+    return storage_filesystem_service_ret_from_lfs(ret);
 }

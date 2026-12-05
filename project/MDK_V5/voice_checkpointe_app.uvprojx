@@ -763,6 +763,11 @@
               <FilePath>..\..\01_App\audio_playback_app.c</FilePath>
             </File>
             <File>
+              <FileName>audio_import_app.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\01_App\audio_import_app.c</FilePath>
+            </File>
+            <File>
               <FileName>audio_playback_app.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\..\01_App\audio_playback_app.h</FilePath>

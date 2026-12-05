@@ -12,10 +12,12 @@
 
 /* private includes ----------------------------------------------------------*/
 /* add user code begin private includes */
+#include <string.h>
 #include "plat_log.h"
 #include "plat_gpio.h"
 #include "plat_sys.h"
 #include "board_resources.h"
+#include "audio_import_app.h"
 #include "audio_playback_app.h"
 #include "audio_volume_service.h"
 #include "button.h"
@@ -45,11 +47,16 @@ typedef enum BOARD_UPGRADE_FEEDBACK_T {
     BOARD_UPGRADE_FEEDBACK_NONE = 0U,
     BOARD_UPGRADE_FEEDBACK_STARTED,
     BOARD_UPGRADE_FEEDBACK_FAILED,
+    BOARD_UPGRADE_FEEDBACK_IMPORT_STARTED,
+    BOARD_UPGRADE_FEEDBACK_IMPORT_DONE,
+    BOARD_UPGRADE_FEEDBACK_IMPORT_FAILED,
 } board_upgrade_feedback_t;
 
 typedef enum BOARD_UPGRADE_REQUEST_T {
     BOARD_UPGRADE_REQUEST_TF = 1U,
     BOARD_UPGRADE_REQUEST_USB,
+    BOARD_UPGRADE_REQUEST_AUDIO_IMPORT_TF,
+    BOARD_UPGRADE_REQUEST_AUDIO_IMPORT_USB,
 } board_upgrade_request_t;
 
 typedef struct BOARD_UPGRADE_MENU_T {
@@ -58,6 +65,7 @@ typedef struct BOARD_UPGRADE_MENU_T {
     uint8_t                    pressed_mask;
     uint8_t                    request_pending;
     uint8_t                    active;
+    uint8_t                    select_import;
     board_upgrade_feedback_t   feedback;
     uint32_t                   feedback_since_ms;
     uint32_t                   feedback_attempt_ms;
@@ -89,6 +97,9 @@ typedef struct BOARD_UPGRADE_MENU_T {
 #define BOARD_UPGRADE_EVENT_STARTED (1UL << 0U)
 #define BOARD_UPGRADE_EVENT_START_FAILED (1UL << 1U)
 #define BOARD_UPGRADE_EVENT_RUN_FAILED (1UL << 2U)
+#define BOARD_UPGRADE_EVENT_IMPORT_STARTED (1UL << 3U)
+#define BOARD_UPGRADE_EVENT_IMPORT_DONE (1UL << 4U)
+#define BOARD_UPGRADE_EVENT_IMPORT_FAILED (1UL << 5U)
 
 #define CHECKPOINT_FLASH_TIMEOUT_MS         (100U)
 #define CHECKPOINT_SAVE_QUIET_MS            (250U)
@@ -132,9 +143,23 @@ static uint8_t board_upgrade_is_active(void) {
     return (0U != usb_upgrade_port_is_active() || 0U != tf_upgrade_port_is_active());
 }
 
-/* One task owns USB Host polling, both update ports and all upgrade App calls. */
+static uint8_t checkpoint_qspi_try_lock(void);
+static void checkpoint_qspi_unlock(void);
+
+/* One worker owns USB Host polling, both upgrade ports and the audio import. */
 static void board_upgrade_task(void *p_context) {
     const TaskHandle_t key_task = p_context;
+    const audio_import_app_lock_t import_lock = {
+        .pf_try_lock = checkpoint_qspi_try_lock,
+        .pf_unlock   = checkpoint_qspi_unlock,
+    };
+    static const audio_import_app_media_t s_usb_media = {
+        .p_name     = "USB",
+        .volume     = 1U,
+        .pf_acquire = usb_upgrade_port_media_acquire,
+        .pf_present = usb_upgrade_port_media_present,
+        .pf_release = usb_upgrade_port_media_release,
+    };
 
     for (;;) {
         wk_usb_app_task();
@@ -142,6 +167,15 @@ static void board_upgrade_task(void *p_context) {
         usb_upgrade_port_poll();
         tf_upgrade_port_poll();
         const uint8_t active = board_upgrade_is_active();
+        const uint8_t import_was_active = audio_import_app_is_active();
+        audio_import_app_poll();
+        const uint8_t import_active = audio_import_app_is_active();
+        if (0U != import_was_active && 0U == import_active) {
+            const uint32_t result = (0U != audio_import_app_succeeded()) ?
+                                        BOARD_UPGRADE_EVENT_IMPORT_DONE :
+                                        BOARD_UPGRADE_EVENT_IMPORT_FAILED;
+            (void)xTaskNotify(key_task, result, eSetBits);
+        }
 
         /* Success resets the MCU from the port. Returning idle means failure. */
         if (0U != was_active && 0U == active) {
@@ -150,11 +184,25 @@ static void board_upgrade_task(void *p_context) {
 
         uint32_t request = 0U;
         const TickType_t wait_ticks = pdMS_TO_TICKS(
-            (0U != active) ? BOARD_UPGRADE_TASK_ACTIVE_MS : BOARD_UPGRADE_TASK_IDLE_MS);
+            (0U != active || 0U != import_active) ? BOARD_UPGRADE_TASK_ACTIVE_MS :
+                                                   BOARD_UPGRADE_TASK_IDLE_MS);
         if (pdTRUE != xTaskNotifyWait(0U, UINT32_MAX, &request, wait_ticks)) {
             continue;
         }
 
+        if (BOARD_UPGRADE_REQUEST_AUDIO_IMPORT_TF == request ||
+            BOARD_UPGRADE_REQUEST_AUDIO_IMPORT_USB == request) {
+            const audio_import_app_media_t *p_media =
+                (BOARD_UPGRADE_REQUEST_AUDIO_IMPORT_USB == request) ? &s_usb_media : NULL;
+            uint32_t result = BOARD_UPGRADE_EVENT_IMPORT_FAILED;
+            if (0U == s_checkpoint_storage_ready || NULL == p_qspi_lock) {
+                plat_log_w("AUDIO_IMPORT QSPI not ready");
+            } else if (0U != audio_import_app_request(&import_lock, p_media)) {
+                result = BOARD_UPGRADE_EVENT_IMPORT_STARTED;
+            }
+            (void)xTaskNotify(key_task, result, eSetBits);
+            continue;
+        }
         if (BOARD_UPGRADE_REQUEST_TF == request) {
             tf_upgrade_port_request();
         } else if (BOARD_UPGRADE_REQUEST_USB == request) {
@@ -181,13 +229,28 @@ static void board_upgrade_feedback_poll(board_upgrade_menu_t *p_menu, uint32_t n
     static const uint8_t s_failed_gbk[] = {
         0xC9U, 0xFDU, 0xBCU, 0xB6U, 0xCAU, 0xA7U, 0xB0U, 0xDCU, 0xA1U, 0xA3U,
     };
+    /* GBK: 开始导入音频，请勿拔出。 */
+    static const uint8_t s_import_started_gbk[] = {
+        0xBFU, 0xAAU, 0xCAU, 0xBCU, 0xB5U, 0xBCU, 0xC8U, 0xEBU,
+        0xD2U, 0xF4U, 0xC6U, 0xB5U, 0xA3U, 0xACU, 0xC7U, 0xEBU,
+        0xCEU, 0xF0U, 0xB0U, 0xCEU, 0xB3U, 0xF6U, 0xA1U, 0xA3U,
+    };
+    /* GBK: 音频导入成功。 / 音频导入未完成。 */
+    static const uint8_t s_import_done_gbk[] = {
+        0xD2U, 0xF4U, 0xC6U, 0xB5U, 0xB5U, 0xBCU, 0xC8U, 0xEBU, 0xB3U, 0xC9U,
+        0xB9U, 0xA6U, 0xA1U, 0xA3U,
+    };
+    static const uint8_t s_import_failed_gbk[] = {
+        0xD2U, 0xF4U, 0xC6U, 0xB5U, 0xB5U, 0xBCU, 0xC8U, 0xEBU, 0xCEU, 0xB4U,
+        0xCDU, 0xEAU, 0xB3U, 0xC9U, 0xA1U, 0xA3U,
+    };
 
     if (BOARD_UPGRADE_FEEDBACK_NONE == p_menu->feedback) {
         return;
     }
     if ((uint32_t)(now_ms - p_menu->feedback_since_ms) >= START_TEST_UPGRADE_FEEDBACK_WAIT_MS) {
         p_menu->feedback = BOARD_UPGRADE_FEEDBACK_NONE;
-        plat_log_w("OTA feedback skipped: player busy");
+        plat_log_w("Media feedback skipped: player busy");
         return;
     }
     if ((uint32_t)(now_ms - p_menu->feedback_attempt_ms) < START_TEST_UPGRADE_FEEDBACK_RETRY_MS) {
@@ -197,16 +260,32 @@ static void board_upgrade_feedback_poll(board_upgrade_menu_t *p_menu, uint32_t n
 
     const uint8_t *p_text = s_started_gbk;
     uint16_t size         = sizeof(s_started_gbk);
-    if (BOARD_UPGRADE_FEEDBACK_FAILED == p_menu->feedback) {
-        p_text = s_failed_gbk;
-        size   = sizeof(s_failed_gbk);
+    switch (p_menu->feedback) {
+        case BOARD_UPGRADE_FEEDBACK_FAILED:
+            p_text = s_failed_gbk;
+            size   = sizeof(s_failed_gbk);
+            break;
+        case BOARD_UPGRADE_FEEDBACK_IMPORT_STARTED:
+            p_text = s_import_started_gbk;
+            size   = sizeof(s_import_started_gbk);
+            break;
+        case BOARD_UPGRADE_FEEDBACK_IMPORT_DONE:
+            p_text = s_import_done_gbk;
+            size   = sizeof(s_import_done_gbk);
+            break;
+        case BOARD_UPGRADE_FEEDBACK_IMPORT_FAILED:
+            p_text = s_import_failed_gbk;
+            size   = sizeof(s_import_failed_gbk);
+            break;
+        default:
+            break;
     }
     const platform_err_t ret =
         audio_playback_app_voice_speak(BSP_VOICE_SYNTHESIS_ENCODING_GBK, p_text, size);
     if (PLATFORM_ERR_BUSY != ret) {
         p_menu->feedback = BOARD_UPGRADE_FEEDBACK_NONE;
         if (PLATFORM_ERR_OK != ret) {
-            plat_log_w("OTA feedback not queued: ret=%d", (int)ret);
+            plat_log_w("Media feedback not queued: ret=%d", (int)ret);
         }
     }
 }
@@ -227,6 +306,18 @@ static void board_upgrade_menu_update(board_upgrade_menu_t *p_menu, uint32_t now
             p_menu->state  = BOARD_UPGRADE_MENU_IDLE;
             board_upgrade_feedback_set(p_menu, BOARD_UPGRADE_FEEDBACK_STARTED, now_ms);
         }
+        if (0U != (events & BOARD_UPGRADE_EVENT_IMPORT_STARTED)) {
+            p_menu->active = 1U;
+            p_menu->state  = BOARD_UPGRADE_MENU_IDLE;
+            board_upgrade_feedback_set(p_menu, BOARD_UPGRADE_FEEDBACK_IMPORT_STARTED, now_ms);
+        }
+        if (0U != (events & (BOARD_UPGRADE_EVENT_IMPORT_DONE | BOARD_UPGRADE_EVENT_IMPORT_FAILED))) {
+            p_menu->active = 0U;
+            p_menu->state  = BOARD_UPGRADE_MENU_IDLE;
+            const board_upgrade_feedback_t feedback = (0U != (events & BOARD_UPGRADE_EVENT_IMPORT_DONE)) ?
+                BOARD_UPGRADE_FEEDBACK_IMPORT_DONE : BOARD_UPGRADE_FEEDBACK_IMPORT_FAILED;
+            board_upgrade_feedback_set(p_menu, feedback, now_ms);
+        }
         if (0U != (events & BOARD_UPGRADE_EVENT_RUN_FAILED)) {
             p_menu->active = 0U;
             board_upgrade_feedback_set(p_menu, BOARD_UPGRADE_FEEDBACK_FAILED, now_ms);
@@ -238,7 +329,7 @@ static void board_upgrade_menu_update(board_upgrade_menu_t *p_menu, uint32_t now
     board_upgrade_feedback_poll(p_menu, now_ms);
 }
 
-static void board_upgrade_menu_prompt(void) {
+static void board_upgrade_menu_prompt(uint8_t select_import) {
     /* GBK: 短按三号键选择存储卡，短按四号键选择优盘。 */
     static const uint8_t s_voice_gbk[] = {
         0xB6U, 0xCCU, 0xB0U, 0xB4U, 0xC8U, 0xFDU, 0xBAU, 0xC5U, 0xBCU, 0xFCU, 0xD1U,
@@ -247,18 +338,27 @@ static void board_upgrade_menu_prompt(void) {
         0xA1U, 0xD4U, 0xF1U, 0xD3U, 0xC5U, 0xC5U, 0xCCU, 0xA1U, 0xA3U,
     };
     static const uint8_t s_caption[] = "SW3: TF / SW4: USB";
+    /* GBK prefix: 音频导入， */
+    static const uint8_t s_import_prefix[] = {0xD2U, 0xF4U, 0xC6U, 0xB5U, 0xB5U,
+                                              0xBCU, 0xC8U, 0xEBU, 0xA3U, 0xACU};
+    static const uint8_t s_import_caption[] = "MP3: SW3 TF / SW4 USB";
+    uint8_t voice[sizeof(s_import_prefix) + sizeof(s_voice_gbk)] = {0U};
+    if (0U != select_import) {
+        memcpy(voice, s_import_prefix, sizeof(s_import_prefix));
+        memcpy(voice + sizeof(s_import_prefix), s_voice_gbk, sizeof(s_voice_gbk));
+    }
     const audio_playback_voice_request_t request = {
         .encoding      = BSP_VOICE_SYNTHESIS_ENCODING_GBK,
-        .p_text        = s_voice_gbk,
-        .text_size     = sizeof(s_voice_gbk),
+        .p_text        = (0U != select_import) ? voice : s_voice_gbk,
+        .text_size     = (0U != select_import) ? sizeof(voice) : sizeof(s_voice_gbk),
         .repeat_count  = 1U,
-        .p_caption_gbk = s_caption,
-        .caption_size  = sizeof(s_caption) - 1U,
+        .p_caption_gbk = (0U != select_import) ? s_import_caption : s_caption,
+        .caption_size  = ((0U != select_import) ? sizeof(s_import_caption) : sizeof(s_caption)) - 1U,
         .caption_cycles = 1U,
     };
     const platform_err_t ret = audio_playback_app_voice_request(&request);
     if (PLATFORM_ERR_OK != ret) {
-        plat_log_w("OTA prompt not queued: ret=%d", (int)ret);
+        plat_log_w("Media selection prompt not queued: ret=%d", (int)ret);
     }
 }
 
@@ -266,7 +366,7 @@ static void board_upgrade_menu_poll(board_upgrade_menu_t *p_menu, uint32_t now_m
     if (0U == p_menu->request_pending && BOARD_UPGRADE_MENU_IDLE != p_menu->state &&
         (uint32_t)(now_ms - p_menu->since_ms) >= START_TEST_UPGRADE_MENU_TIMEOUT_MS) {
         p_menu->state = BOARD_UPGRADE_MENU_IDLE;
-        plat_log_i("OTA selection timed out");
+        plat_log_i("%s selection timed out", (0U != p_menu->select_import) ? "AUDIO_IMPORT" : "OTA");
     }
 }
 
@@ -281,10 +381,11 @@ static uint8_t board_upgrade_menu_handle(board_upgrade_menu_t *p_menu,
 
     const uint8_t sw4 = (START_TEST_SW4_INDEX == button_index);
     if (BOARD_UPGRADE_MENU_IDLE == p_menu->state) {
-        if (0U == sw4 || BUTTON_EVENT_LONG_PRESS != event) {
+        if (BUTTON_EVENT_LONG_PRESS != event) {
             return 0U;
         }
         p_menu->state        = BOARD_UPGRADE_MENU_WAIT_RELEASE;
+        p_menu->select_import = (0U == sw4);
         p_menu->since_ms     = now_ms;
         p_menu->pressed_mask = 0U;
         p_menu->feedback     = BOARD_UPGRADE_FEEDBACK_NONE;
@@ -292,11 +393,14 @@ static uint8_t board_upgrade_menu_handle(board_upgrade_menu_t *p_menu,
     }
 
     if (BOARD_UPGRADE_MENU_WAIT_RELEASE == p_menu->state) {
-        if (0U != sw4 && BUTTON_EVENT_RELEASE == event) {
+        const uint8_t entry_button = (0U != p_menu->select_import) ? START_TEST_SW3_INDEX :
+                                                                   START_TEST_SW4_INDEX;
+        if (BUTTON_EVENT_RELEASE == event && entry_button == button_index) {
             p_menu->state    = BOARD_UPGRADE_MENU_SELECT;
             p_menu->since_ms = now_ms;
-            plat_log_i("OTA select: click SW3=TF, click SW4=USB, hold SW4=cancel");
-            board_upgrade_menu_prompt();
+            plat_log_i("%s select: click SW3=TF, click SW4=USB, hold SW4=cancel",
+                       (0U != p_menu->select_import) ? "AUDIO_IMPORT" : "OTA");
+            board_upgrade_menu_prompt(p_menu->select_import);
         }
         return 1U;
     }
@@ -308,17 +412,23 @@ static uint8_t board_upgrade_menu_handle(board_upgrade_menu_t *p_menu,
         p_menu->pressed_mask &= (uint8_t)~button_mask;
         if (0U != sw4) {
             p_menu->state = BOARD_UPGRADE_MENU_IDLE;
-            plat_log_i("OTA selection canceled");
+            plat_log_i("%s selection canceled", (0U != p_menu->select_import) ? "AUDIO_IMPORT" : "OTA");
         }
     } else if (BUTTON_EVENT_DOUBLE_CLICK == event) {
         p_menu->pressed_mask &= (uint8_t)~button_mask;
     } else if (BUTTON_EVENT_CLICK == event && 0U != (p_menu->pressed_mask & button_mask)) {
         p_menu->pressed_mask = 0U;
-        const board_upgrade_request_t request =
-            (0U != sw4) ? BOARD_UPGRADE_REQUEST_USB : BOARD_UPGRADE_REQUEST_TF;
+        const board_upgrade_request_t request = (0U != p_menu->select_import) ?
+            ((0U != sw4) ? BOARD_UPGRADE_REQUEST_AUDIO_IMPORT_USB :
+                          BOARD_UPGRADE_REQUEST_AUDIO_IMPORT_TF) :
+            ((0U != sw4) ? BOARD_UPGRADE_REQUEST_USB : BOARD_UPGRADE_REQUEST_TF);
         if (NULL != s_upgrade_task &&
             pdPASS == xTaskNotify(s_upgrade_task, (uint32_t)request, eSetValueWithoutOverwrite)) {
             p_menu->request_pending = 1U;
+        } else if (0U != p_menu->select_import) {
+            p_menu->since_ms = now_ms;
+            board_upgrade_feedback_set(p_menu, BOARD_UPGRADE_FEEDBACK_IMPORT_FAILED, now_ms);
+            plat_log_w("AUDIO_IMPORT request not queued");
         } else {
             board_upgrade_menu_start_failed(p_menu, now_ms);
         }
@@ -797,6 +907,10 @@ void start_or_test_f(void *pvParameters)
     plat_log_e("QSPI lock unavailable");
   }
   checkpoint_storage_init();
+  if (0U != s_checkpoint_storage_ready)
+  {
+    audio_import_app_log_catalog();
+  }
   if (0U != s_checkpoint_storage_ready && NULL != p_qspi_lock)
   {
     const firmware_upgrade_lock_t upgrade_lock =
@@ -809,7 +923,8 @@ void start_or_test_f(void *pvParameters)
   plat_log_i("TF_CD_TEST app init ret=%d, debounce=50 ms",
              (int)sd_card_presence_app_init());
   sd_card_presence_app_poll();
-  plat_log_i("Board keys: SW3/SW4 click=volume, hold SW3=MP3, hold SW4=OTA selection");
+  plat_log_i("Board keys: SW3/SW4 click=volume, hold SW3=MP3 import selection, hold SW4=OTA selection");
+  plat_log_i("Board keys: double-click SW3=QSPI MP3 id 1, SW4=id 2");
   plat_log_i("Audio MP3 application start, log_init=%d", (int32_t)log_ret);
   volume_ret = audio_volume_service_init(&volume_service,
                                          START_TEST_I2C_TIMEOUT_MS);
@@ -828,7 +943,7 @@ void start_or_test_f(void *pvParameters)
   presentation_ret = voice_presentation_app_init();
   plat_log_i("Voice presentation app init=%d, idle display/LEDs=off",
              (int32_t)presentation_ret);
-  app_ret = audio_playback_app_init();
+  app_ret = audio_playback_app_init((0U != s_checkpoint_storage_ready) ? p_qspi_lock : NULL);
   {
     const comm_app_io_t comm_io =
     {
@@ -956,16 +1071,18 @@ void start_or_test_f(void *pvParameters)
         continue;
       }
 
-      if (BUTTON_EVENT_LONG_PRESS == button_event)
+      if (BUTTON_EVENT_DOUBLE_CLICK == button_event)
       {
-        const platform_err_t mp3_ret = audio_playback_app_play_default();
-        if (PLATFORM_ERR_OK == mp3_ret)
+        const uint32_t track_id = (START_TEST_SW3_INDEX == button_index) ? 1U : 2U;
+        const platform_err_t play_ret = audio_playback_app_play_stored(track_id);
+        if (PLATFORM_ERR_OK == play_ret)
         {
-          plat_log_i("SW3 MP3 request queued");
+          plat_log_i("Audio QSPI playback queued: id=%lu", (unsigned long)track_id);
         }
         else
         {
-          plat_log_w("SW3 MP3 request rejected: ret=%d", (int)mp3_ret);
+          plat_log_w("Audio QSPI playback not queued: id=%lu ret=%d",
+                     (unsigned long)track_id, (int32_t)play_ret);
         }
         continue;
       }

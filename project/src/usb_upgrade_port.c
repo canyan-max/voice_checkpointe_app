@@ -71,7 +71,7 @@ static void usb_upgrade_port_finish(const char *p_error, unsigned int detail) {
         unmount_ret = f_mount(NULL, USB_UPGRADE_DRIVE, 0U);
         s_mounted   = 0U;
     }
-    fatfs_disk.is_initialized[USB_UPGRADE_DRIVE_INDEX] = 0U;
+    usb_upgrade_port_media_release();
     s_active                                           = 0U;
 
     if (NULL != p_error) {
@@ -101,6 +101,27 @@ static platform_err_t usb_upgrade_port_read(void *p_context, uint8_t *p_data, ui
 
 /* exported functions ---------------------------------------------------------------------------*/
 
+uint8_t usb_upgrade_port_media_acquire(void) {
+    if (0U != s_active || 0U == usb_upgrade_port_disk_ready(&otg_core_struct_fs2.host)) {
+        return 0U;
+    }
+    if (&usbh_msc_disk != fatfs_disk.disk[USB_UPGRADE_DRIVE_INDEX] ||
+        0U != fatfs_disk.lun[USB_UPGRADE_DRIVE_INDEX] ||
+        USB_UPGRADE_SECTOR_BYTES != usbh_msc.l_unit_n[0U].capacity.blk_size) {
+        return 0U;
+    }
+    usb_upgrade_port_media_release();
+    return 1U;
+}
+
+uint8_t usb_upgrade_port_media_present(void) {
+    return usb_upgrade_port_has_device(&otg_core_struct_fs2.host);
+}
+
+void usb_upgrade_port_media_release(void) {
+    fatfs_disk.is_initialized[USB_UPGRADE_DRIVE_INDEX] = 0U;
+}
+
 void usb_upgrade_port_request(void) {
     static const firmware_upgrade_io_t s_io = {
         .pf_read   = usb_upgrade_port_read,
@@ -111,19 +132,12 @@ void usb_upgrade_port_request(void) {
         plat_log_w("USB_OTA staging in progress");
         return;
     }
-    if (!usb_upgrade_port_disk_ready(&otg_core_struct_fs2.host)) {
-        plat_log_w("USB_OTA drive not ready");
-        return;
-    }
-    if (&usbh_msc_disk != fatfs_disk.disk[USB_UPGRADE_DRIVE_INDEX] ||
-        0U != fatfs_disk.lun[USB_UPGRADE_DRIVE_INDEX] ||
-        USB_UPGRADE_SECTOR_BYTES != usbh_msc.l_unit_n[0U].capacity.blk_size) {
-        plat_log_w("USB_OTA requires USB LUN0 on drive 1 with 512-byte sectors");
+    if (0U == usb_upgrade_port_media_acquire()) {
+        plat_log_w("USB_OTA drive not ready or unsupported (drive 1, LUN 0, 512-byte sectors)");
         return;
     }
 
-    s_started_ms                                       = plat_tick_get_ms();
-    fatfs_disk.is_initialized[USB_UPGRADE_DRIVE_INDEX] = 0U;
+    s_started_ms = plat_tick_get_ms();
     plat_log_i("USB_OTA mounting drive, stack_free=%lu words",
                (unsigned long)uxTaskGetStackHighWaterMark(NULL));
     /* FatFs registers the object even if immediate mounting fails. */

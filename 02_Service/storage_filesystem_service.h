@@ -30,7 +30,8 @@ typedef enum STORAGE_FILESYSTEM_SERVICE_RET_T
     STORAGE_FILESYSTEM_SERVICE_RET_TIMEOUT,
     STORAGE_FILESYSTEM_SERVICE_RET_NOT_FOUND,
     STORAGE_FILESYSTEM_SERVICE_RET_CORRUPT,
-    STORAGE_FILESYSTEM_SERVICE_RET_STATE
+    STORAGE_FILESYSTEM_SERVICE_RET_STATE,
+    STORAGE_FILESYSTEM_SERVICE_RET_NO_SPACE
 } storage_filesystem_service_ret_t;
 
 typedef enum STORAGE_FILESYSTEM_SERVICE_OPEN_MODE_T
@@ -43,7 +44,7 @@ typedef enum STORAGE_FILESYSTEM_SERVICE_OPEN_MODE_T
  * @brief Initialize the storage Flash and mount its filesystem.
  * @note If mounting fails, formatting is allowed only when the complete
  *       reserved region is blank. The module owns one filesystem instance and
- *       one open file; callers must serialize access.
+ *       separate short-file and streaming handles; callers must serialize access.
  */
 storage_filesystem_service_ret_t storage_filesystem_service_init(
     uint32_t timeout_ms,
@@ -75,6 +76,39 @@ storage_filesystem_service_ret_t storage_filesystem_service_file_close(void);
 /* Replace the destination in one filesystem operation; both files must be closed. */
 storage_filesystem_service_ret_t storage_filesystem_service_file_replace(const char *p_source,
                                                                         const char *p_destination);
+
+/* Separate streaming writer so callers can save short config files between chunks.
+ * Serialize every call to this service with the same filesystem/Flash lock. */
+storage_filesystem_service_ret_t storage_filesystem_service_directory_ensure(const char *p_path);
+
+storage_filesystem_service_ret_t storage_filesystem_service_stream_open(const char *p_temp_path);
+
+/* Reader and writer share one stream, separate from short config I/O.
+ * Serialize each call with the filesystem/Flash lock, as for writes. */
+storage_filesystem_service_ret_t storage_filesystem_service_reader_open(const char *p_path);
+storage_filesystem_service_ret_t
+storage_filesystem_service_reader_read(uint8_t *p_data, uint32_t capacity, uint32_t *p_read_size);
+storage_filesystem_service_ret_t storage_filesystem_service_reader_seek(uint32_t offset);
+storage_filesystem_service_ret_t storage_filesystem_service_reader_close(void);
+
+storage_filesystem_service_ret_t storage_filesystem_service_stream_write(const uint8_t *p_data,
+                                                                         uint32_t size);
+
+/* NULL destination aborts and removes the temporary file. On publication,
+ * attach the attribute before renaming so the previous destination stays intact
+ * until the new content and attribute are ready. */
+storage_filesystem_service_ret_t storage_filesystem_service_stream_finish(
+    const char *p_destination, uint8_t attribute, const uint8_t *p_data, uint32_t size);
+
+storage_filesystem_service_ret_t storage_filesystem_service_attribute_read(
+    const char *p_path, uint8_t attribute, uint8_t *p_data, uint32_t capacity, uint32_t *p_size);
+
+/* Visit regular files directly in the directory. Each name is valid only during
+ * the callback. The callback may read attributes; it must not modify the filesystem. */
+typedef void (*storage_filesystem_service_file_visitor_t)(const char *p_name, void *p_context);
+
+storage_filesystem_service_ret_t storage_filesystem_service_directory_visit_files(
+    const char *p_path, storage_filesystem_service_file_visitor_t pf_visit, void *p_context);
 
 #ifdef __cplusplus
 }

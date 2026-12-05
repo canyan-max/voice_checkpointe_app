@@ -30,6 +30,10 @@ extern "C" {
 void    usb_upgrade_port_poll(void);
 void    usb_upgrade_port_request(void);
 uint8_t usb_upgrade_port_is_active(void);
+/* Shared USB FatFs drive (1:, LUN 0). Only the media worker calls these. */
+uint8_t usb_upgrade_port_media_acquire(void);
+uint8_t usb_upgrade_port_media_present(void);
+void    usb_upgrade_port_media_release(void);
 
 #ifdef __cplusplus
 }

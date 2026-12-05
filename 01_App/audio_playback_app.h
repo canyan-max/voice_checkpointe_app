@@ -14,6 +14,8 @@ extern "C"
 #endif
 
 #include <stdint.h>
+#include "FreeRTOS.h"
+#include "semphr.h"
 #include "audio_data_source.h"
 #include "bsp_voice_synthesis.h"
 #include "plat_error.h"
@@ -31,8 +33,11 @@ typedef struct AUDIO_PLAYBACK_VOICE_REQUEST_T {
     uint8_t                        caption_cycles; /* Zero follows audio end. */
 } audio_playback_voice_request_t;
 
-platform_err_t audio_playback_app_init(void);
+/* NULL storage lock leaves QSPI playback unavailable; other sources still work. */
+platform_err_t audio_playback_app_init(SemaphoreHandle_t p_storage_lock);
 platform_err_t audio_playback_app_play(const audio_data_source_t *p_source);
+/* OK means the numbered LittleFS track was queued. The decoder opens it later. */
+platform_err_t audio_playback_app_play_stored(uint32_t track_id);
 /* Built-in SD source: BUSY until card presence is confirmed, HW when absent.
  * OK means request enqueued; presence is checked again before startup. */
 platform_err_t audio_playback_app_play_default(void);

@@ -1,0 +1,576 @@
+/**
+ **************************************************************************************************
+ *@file               :   audio_import_app.c
+ *@brief              :   Import numbered MP3 files and UTF-8 titles from removable media.
+ *@version            :   V1.0
+ *@note               :   1 tab == 4 spaces!
+ **************************************************************************************************
+ */
+
+/* includes -------------------------------------------------------------------------------------*/
+#include <stdio.h>
+#include <string.h>
+#include "FreeRTOS.h"
+#include "task.h"
+#include "ff.h"
+#include "audio_import_app.h"
+#include "plat_log.h"
+#include "plat_sys.h"
+#include "sd_card_presence_app.h"
+#include "sd_disk_state.h"
+#include "storage_filesystem_service.h"
+/* define   -------------------------------------------------------------------------------------*/
+
+#define AUDIO_IMPORT_TEMP_PATH AUDIO_LIBRARY_DIRECTORY "/import.tmp"
+#define AUDIO_IMPORT_TITLE_ATTR (1U)
+/* 255 UTF-16 units, at most three UTF-8 bytes per unit, plus the log terminator. */
+#define AUDIO_IMPORT_TITLE_CAPACITY (FF_MAX_LFN * 3U + 1U)
+#define AUDIO_IMPORT_NAME_CAPACITY (FF_LFN_BUF + 1U)
+#define AUDIO_IMPORT_PATH_CAPACITY (3U + AUDIO_IMPORT_NAME_CAPACITY)
+#define AUDIO_IMPORT_CHUNK_BYTES (1024U)
+#define AUDIO_IMPORT_PROGRESS_MS (2000U)
+#define AUDIO_IMPORT_MAX_IDS (128U)
+
+_Static_assert(1 == FF_LFN_UNICODE, "Audio import expects FatFs UTF-16 file names");
+
+/* typedef --------------------------------------------------------------------------------------*/
+
+typedef enum AUDIO_IMPORT_STATE_T {
+    AUDIO_IMPORT_IDLE = 0U,
+    AUDIO_IMPORT_SCAN,
+    AUDIO_IMPORT_FIND,
+    AUDIO_IMPORT_OPEN_DESTINATION,
+    AUDIO_IMPORT_COPY,
+    AUDIO_IMPORT_PUBLISH,
+    AUDIO_IMPORT_DISCARD,
+} audio_import_state_t;
+
+typedef struct AUDIO_IMPORT_ENTRY_T {
+    uint32_t id;
+    uint8_t  duplicate;
+} audio_import_entry_t;
+
+/* variables ------------------------------------------------------------------------------------*/
+
+static audio_import_state_t     s_state;
+static audio_import_app_lock_t  s_lock;
+static audio_import_app_media_t s_media;
+static FATFS                    s_fs;
+static DIR                      s_dir;
+static FIL                      s_file;
+static FILINFO                  s_info;
+/* The media worker owns all buffers and handles for the current batch. */
+static audio_import_entry_t s_ids[AUDIO_IMPORT_MAX_IDS];
+static TCHAR                s_source_path[AUDIO_IMPORT_PATH_CAPACITY];
+static TCHAR                s_drive[3U];
+static uint8_t              s_chunk[AUDIO_IMPORT_CHUNK_BYTES];
+static uint8_t              s_title[AUDIO_IMPORT_TITLE_CAPACITY];
+static char                 s_destination[AUDIO_LIBRARY_TRACK_PATH_CAPACITY];
+static uint32_t             s_generation;
+static uint32_t             s_id_count;
+static uint32_t             s_id;
+static uint32_t             s_title_size;
+static uint32_t             s_remaining;
+static uint32_t             s_file_size;
+static uint32_t             s_batch_start_ms;
+static uint32_t             s_file_start_ms;
+static uint32_t             s_last_progress_ms;
+static uint32_t             s_imported;
+static uint32_t             s_conflicts;
+static uint32_t             s_failed;
+static UINT                 s_chunk_size;
+static uint8_t              s_dir_open;
+static uint8_t              s_file_open;
+static uint8_t              s_stream_open;
+static uint8_t              s_stop_after_discard;
+
+/* private  functions  --------------------------------------------------------------------------*/
+
+static uint8_t audio_import_tf_acquire(void) {
+    uint8_t present = 0U;
+    if (PLATFORM_ERR_OK != sd_card_presence_app_snapshot_get(&present, &s_generation) ||
+        0U == present || 0U == sd_card_presence_app_slot_try_acquire()) {
+        return 0U;
+    }
+    sd_disk_invalidate();
+    return 1U;
+}
+
+static uint8_t audio_import_tf_present(void) {
+    uint8_t  present    = 0U;
+    uint32_t generation = 0U;
+    return PLATFORM_ERR_OK == sd_card_presence_app_snapshot_get(&present, &generation) &&
+           0U != present && generation == s_generation;
+}
+
+static void audio_import_tf_release(void) {
+    sd_disk_invalidate();
+    sd_card_presence_app_slot_release();
+}
+
+static const audio_import_app_media_t s_tf_media = {
+    .p_name     = "TF",
+    .volume     = 0U,
+    .pf_acquire = audio_import_tf_acquire,
+    .pf_present = audio_import_tf_present,
+    .pf_release = audio_import_tf_release,
+};
+
+static uint8_t audio_import_utf8_append(uint32_t cp, uint32_t *p_size) {
+    const uint32_t bytes = (cp < 0x80U) ? 1U : (cp < 0x800U) ? 2U : (cp < 0x10000U) ? 3U : 4U;
+    if (*p_size + bytes >= sizeof(s_title)) {
+        return 0U;
+    }
+    static const uint8_t s_prefix[] = {0U, 0U, 0xC0U, 0xE0U, 0xF0U};
+    uint8_t             *p_dest     = &s_title[*p_size];
+    for (uint32_t i = bytes - 1U; 0U != i; --i) {
+        p_dest[i] = (uint8_t)(0x80U | (cp & 0x3FU));
+        cp >>= 6U;
+    }
+    p_dest[0] = (uint8_t)(s_prefix[bytes] | cp);
+    *p_size += bytes;
+    return 1U;
+}
+
+static uint8_t audio_import_name_parse(const TCHAR *p_name, uint32_t *p_id, uint32_t *p_size) {
+    if (NULL == p_name || NULL == p_id || NULL == p_size) {
+        return 0U;
+    }
+
+    uint32_t length = 0U;
+    while (length < AUDIO_IMPORT_NAME_CAPACITY && 0U != p_name[length]) {
+        ++length;
+    }
+    if (length < 7U || AUDIO_IMPORT_NAME_CAPACITY == length || '.' != p_name[length - 4U] ||
+        ('m' != p_name[length - 3U] && 'M' != p_name[length - 3U]) ||
+        ('p' != p_name[length - 2U] && 'P' != p_name[length - 2U]) || '3' != p_name[length - 1U]) {
+        return 0U;
+    }
+
+    const uint32_t end = length - 4U;
+    uint32_t       id  = 0U;
+    uint32_t       i   = 0U;
+    while (i < end && p_name[i] >= '0' && p_name[i] <= '9') {
+        const uint32_t digit = (uint32_t)p_name[i++] - '0';
+        if (id > (UINT32_MAX - digit) / 10U) {
+            return 0U;
+        }
+        id = id * 10U + digit;
+    }
+    if (0U == id || i + 1U >= end || '-' != p_name[i]) {
+        return 0U;
+    }
+
+    uint32_t size = 0U;
+    for (++i; i < end; ++i) {
+        uint32_t cp = p_name[i];
+        if (cp >= 0xD800U && cp <= 0xDBFFU) {
+            if (++i == end || p_name[i] < 0xDC00U || p_name[i] > 0xDFFFU) {
+                return 0U;
+            }
+            cp = 0x10000U + ((cp - 0xD800U) << 10U) + (p_name[i] - 0xDC00U);
+        } else if (cp >= 0xDC00U && cp <= 0xDFFFU) {
+            return 0U;
+        }
+        if (cp < 0x20U || 0x7FU == cp || 0U == audio_import_utf8_append(cp, &size)) {
+            return 0U;
+        }
+    }
+    s_title[size] = 0U;
+    *p_id         = id;
+    *p_size       = size;
+    return 1U;
+}
+
+static audio_import_entry_t *audio_import_entry_find(uint32_t id) {
+    for (uint32_t i = 0U; i < s_id_count; ++i) {
+        if (s_ids[i].id == id) {
+            return &s_ids[i];
+        }
+    }
+    return NULL;
+}
+
+static FRESULT audio_import_source_close(void) {
+    if (0U == s_file_open) {
+        return FR_OK;
+    }
+    s_file_open = 0U;
+    return (0U != s_media.pf_present()) ? f_close(&s_file) : FR_NOT_READY;
+}
+
+static void audio_import_complete(const char *p_status) {
+    const FRESULT file_ret = audio_import_source_close();
+    if (FR_OK != file_ret && FR_NOT_READY != file_ret) {
+        plat_log_w("AUDIO_IMPORT close file: ret=%u", (unsigned int)file_ret);
+    }
+    if (0U != s_dir_open && 0U != s_media.pf_present()) {
+        const FRESULT dir_ret = f_closedir(&s_dir);
+        if (FR_OK != dir_ret) {
+            plat_log_w("AUDIO_IMPORT close directory: ret=%u", (unsigned int)dir_ret);
+        }
+    }
+    s_dir_open              = 0U;
+    const FRESULT mount_ret = f_mount(NULL, s_drive, 0U);
+    if (FR_OK != mount_ret) {
+        plat_log_w("AUDIO_IMPORT unmount: ret=%u", (unsigned int)mount_ret);
+    }
+    s_media.pf_release();
+    s_state                   = AUDIO_IMPORT_IDLE;
+    const uint32_t elapsed_ms = plat_tick_get_ms() - s_batch_start_ms;
+    plat_log_i(
+        "AUDIO_IMPORT %s: imported=%lu conflicts=%lu failed=%lu took=%lu ms stack_free=%lu words",
+        p_status, (unsigned long)s_imported, (unsigned long)s_conflicts, (unsigned long)s_failed,
+        (unsigned long)elapsed_ms, (unsigned long)uxTaskGetStackHighWaterMark(NULL));
+}
+
+static void audio_import_discard(const char *p_reason, unsigned int detail, uint8_t stop) {
+    ++s_failed;
+    plat_log_w("AUDIO_IMPORT id=%lu %s: ret=%u", (unsigned long)s_id, p_reason, detail);
+    s_stop_after_discard = stop;
+    s_state              = AUDIO_IMPORT_DISCARD;
+}
+
+static void audio_import_entry_open(void) {
+    s_source_path[0U] = s_drive[0U];
+    s_source_path[1U] = ':';
+    s_source_path[2U] = '/';
+    memcpy(&s_source_path[3U], s_info.fname, sizeof(s_info.fname));
+
+    const FRESULT ret = f_open(&s_file, s_source_path, FA_READ);
+    if (FR_OK != ret) {
+        ++s_failed;
+        plat_log_w("AUDIO_IMPORT open id=%lu: ret=%u", (unsigned long)s_id, (unsigned int)ret);
+        return;
+    }
+    s_file_open        = 1U;
+    const FSIZE_t size = f_size(&s_file);
+    if (0U == size || size >= STORAGE_FILESYSTEM_SERVICE_REGION_SIZE_BYTES) {
+        audio_import_discard("invalid file size", 0U, 0U);
+        return;
+    }
+    s_remaining     = (uint32_t)size;
+    s_file_size     = s_remaining;
+    s_chunk_size    = 0U;
+    const int count = snprintf(s_destination, sizeof(s_destination),
+                               AUDIO_LIBRARY_TRACK_PATH_FORMAT, (unsigned long)s_id);
+    if (count < 0 || (size_t)count >= sizeof(s_destination)) {
+        audio_import_discard("invalid destination", 0U, 0U);
+        return;
+    }
+    s_file_start_ms    = plat_tick_get_ms();
+    s_last_progress_ms = s_file_start_ms;
+    s_state            = AUDIO_IMPORT_OPEN_DESTINATION;
+    plat_log_i("AUDIO_IMPORT copying id=%lu bytes=%lu", (unsigned long)s_id,
+               (unsigned long)s_file_size);
+}
+
+static void audio_import_directory_step(void) {
+    const FRESULT ret = f_readdir(&s_dir, &s_info);
+    if (FR_OK != ret) {
+        ++s_failed;
+        plat_log_w("AUDIO_IMPORT read directory: ret=%u", (unsigned int)ret);
+        audio_import_complete("stopped");
+        return;
+    }
+    if (0U == s_info.fname[0]) {
+        if (AUDIO_IMPORT_FIND == s_state || 0U == s_id_count) {
+            audio_import_complete("done");
+        } else {
+            const FRESULT rewind_ret = f_rewinddir(&s_dir);
+            if (FR_OK != rewind_ret) {
+                ++s_failed;
+                plat_log_w("AUDIO_IMPORT rewind directory: ret=%u", (unsigned int)rewind_ret);
+                audio_import_complete("stopped");
+            } else {
+                s_state = AUDIO_IMPORT_FIND;
+            }
+        }
+        return;
+    }
+
+    if (0U != (s_info.fattrib & AM_DIR) ||
+        0U == audio_import_name_parse(s_info.fname, &s_id, &s_title_size)) {
+        return;
+    }
+
+    audio_import_entry_t *p_entry = audio_import_entry_find(s_id);
+    if (AUDIO_IMPORT_SCAN == s_state) {
+        if (NULL == p_entry && s_id_count < AUDIO_IMPORT_MAX_IDS) {
+            s_ids[s_id_count++] = (audio_import_entry_t){.id = s_id, .duplicate = 0U};
+        } else if (NULL == p_entry) {
+            ++s_failed;
+            plat_log_w("AUDIO_IMPORT too many IDs: max=%u", AUDIO_IMPORT_MAX_IDS);
+            audio_import_complete("stopped before copying");
+        } else if (0U == p_entry->duplicate) {
+            p_entry->duplicate = 1U;
+            ++s_conflicts;
+            plat_log_w("AUDIO_IMPORT duplicate id=%lu, skipped", (unsigned long)s_id);
+        }
+    } else if (NULL != p_entry && 0U == p_entry->duplicate) {
+        audio_import_entry_open();
+    }
+}
+
+static void audio_import_open_destination(void) {
+    if (0U == s_lock.pf_try_lock()) {
+        return;
+    }
+    storage_filesystem_service_ret_t ret = storage_filesystem_service_directory_ensure(
+        AUDIO_LIBRARY_DIRECTORY);
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) {
+        ret = storage_filesystem_service_stream_open(AUDIO_IMPORT_TEMP_PATH);
+    }
+    s_lock.pf_unlock();
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
+        audio_import_discard("open QSPI temporary file", (unsigned int)ret, 1U);
+    } else {
+        s_stream_open = 1U;
+        s_state       = AUDIO_IMPORT_COPY;
+    }
+}
+
+static void audio_import_copy_step(void) {
+    if (0U == s_chunk_size) {
+        const UINT expected = (s_remaining < sizeof(s_chunk)) ? (UINT)s_remaining : sizeof(s_chunk);
+        const FRESULT ret   = f_read(&s_file, s_chunk, expected, &s_chunk_size);
+        if (FR_OK != ret || expected != s_chunk_size) {
+            audio_import_discard("read source file", (unsigned int)ret, 1U);
+            return;
+        }
+    }
+
+    if (0U == s_lock.pf_try_lock()) {
+        return;
+    }
+    const storage_filesystem_service_ret_t
+        ret = storage_filesystem_service_stream_write(s_chunk, s_chunk_size);
+    s_lock.pf_unlock();
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
+        audio_import_discard("write QSPI (check free space)", (unsigned int)ret, 1U);
+        return;
+    }
+    s_remaining -= s_chunk_size;
+    s_chunk_size = 0U;
+    if (0U == s_remaining) {
+        const FRESULT close_ret = audio_import_source_close();
+        if (FR_OK != close_ret) {
+            audio_import_discard("close source file", (unsigned int)close_ret, 1U);
+        } else {
+            s_state = AUDIO_IMPORT_PUBLISH;
+        }
+    } else {
+        const uint32_t now_ms = plat_tick_get_ms();
+        if (now_ms - s_last_progress_ms >= AUDIO_IMPORT_PROGRESS_MS) {
+            s_last_progress_ms = now_ms;
+            plat_log_i("AUDIO_IMPORT progress id=%lu bytes=%lu/%lu elapsed=%lu ms",
+                       (unsigned long)s_id, (unsigned long)(s_file_size - s_remaining),
+                       (unsigned long)s_file_size, (unsigned long)(now_ms - s_file_start_ms));
+        }
+    }
+}
+
+static void audio_import_publish(void) {
+    if (0U == s_lock.pf_try_lock()) {
+        return;
+    }
+
+    const storage_filesystem_service_ret_t
+        ret       = storage_filesystem_service_stream_finish(s_destination, AUDIO_IMPORT_TITLE_ATTR,
+                                                             s_title, s_title_size);
+    s_stream_open = 0U;
+    uint32_t                         title_size = 0U;
+    storage_filesystem_service_ret_t title_ret  = STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) {
+        title_ret = storage_filesystem_service_attribute_read(s_destination,
+                                                              AUDIO_IMPORT_TITLE_ATTR, s_title,
+                                                              sizeof(s_title) - 1U, &title_size);
+    }
+    s_lock.pf_unlock();
+
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
+        audio_import_discard("publish QSPI file", (unsigned int)ret, 1U);
+        return;
+    }
+    ++s_imported;
+    const uint32_t elapsed_ms = plat_tick_get_ms() - s_file_start_ms;
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == title_ret) {
+        s_title[title_size] = 0U;
+        plat_log_i("AUDIO_IMPORT saved id=%lu bytes=%lu took=%lu ms title=%s", (unsigned long)s_id,
+                   (unsigned long)s_file_size, (unsigned long)elapsed_ms, (const char *)s_title);
+    } else {
+        plat_log_w("AUDIO_IMPORT saved id=%lu bytes=%lu took=%lu ms, title readback failed: ret=%u",
+                   (unsigned long)s_id, (unsigned long)s_file_size, (unsigned long)elapsed_ms,
+                   (unsigned int)title_ret);
+    }
+    s_state = AUDIO_IMPORT_FIND;
+}
+
+static void audio_import_cleanup_step(void) {
+    if (0U != s_stream_open) {
+        if (0U == s_lock.pf_try_lock()) {
+            return;
+        }
+        const storage_filesystem_service_ret_t ret = storage_filesystem_service_stream_finish(NULL,
+                                                                                              0U,
+                                                                                              NULL,
+                                                                                              0U);
+        s_lock.pf_unlock();
+        s_stream_open = 0U;
+        if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
+            plat_log_w("AUDIO_IMPORT remove temporary file: ret=%u", (unsigned int)ret);
+        }
+    }
+
+    const FRESULT ret = audio_import_source_close();
+    if (0U != s_stop_after_discard || FR_OK != ret) {
+        audio_import_complete("stopped");
+    } else {
+        s_state = AUDIO_IMPORT_FIND;
+    }
+}
+
+/* exported functions ---------------------------------------------------------------------------*/
+
+static void audio_import_catalog_log_entry(const char *p_name, void *p_context) {
+    if (NULL == p_name || NULL == p_context || *p_name < '1' || *p_name > '9') {
+        return;
+    }
+
+    uint32_t    id      = 0U;
+    const char *p_digit = p_name;
+    while (*p_digit >= '0' && *p_digit <= '9') {
+        const uint32_t digit = (uint32_t)(*p_digit - '0');
+        if (id > (UINT32_MAX - digit) / 10U) {
+            return;
+        }
+        id = id * 10U + digit;
+        ++p_digit;
+    }
+    if (0 != strcmp(p_digit, ".mp3")) {
+        return;
+    }
+
+    char      path[sizeof(s_destination)] = {0};
+    const int length = snprintf(path, sizeof(path), AUDIO_LIBRARY_TRACK_PATH_FORMAT,
+                                (unsigned long)id);
+    if (length < 0 || (size_t)length >= sizeof(path)) {
+        return;
+    }
+
+    uint32_t *p_count    = p_context;
+    uint32_t  title_size = 0U;
+    ++(*p_count);
+    const storage_filesystem_service_ret_t
+        ret = storage_filesystem_service_attribute_read(path, AUDIO_IMPORT_TITLE_ATTR, s_title,
+                                                        sizeof(s_title) - 1U, &title_size);
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret && 0U != title_size &&
+        NULL == memchr(s_title, 0, title_size)) {
+        s_title[title_size] = 0U;
+        plat_log_i("AUDIO_CATALOG id=%lu title=%s", (unsigned long)id, (const char *)s_title);
+    } else {
+        plat_log_w("AUDIO_CATALOG id=%lu title unavailable: ret=%u bytes=%lu", (unsigned long)id,
+                   (unsigned int)ret, (unsigned long)title_size);
+    }
+}
+
+void audio_import_app_log_catalog(void) {
+    uint32_t count = 0U;
+    const storage_filesystem_service_ret_t
+        ret = storage_filesystem_service_directory_visit_files(AUDIO_LIBRARY_DIRECTORY,
+                                                               audio_import_catalog_log_entry,
+                                                               &count);
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret ||
+        STORAGE_FILESYSTEM_SERVICE_RET_NOT_FOUND == ret) {
+        plat_log_i("AUDIO_CATALOG count=%lu", (unsigned long)count);
+    } else {
+        plat_log_w("AUDIO_CATALOG scan failed: ret=%u listed=%lu", (unsigned int)ret,
+                   (unsigned long)count);
+    }
+}
+
+uint8_t audio_import_app_request(const audio_import_app_lock_t  *p_lock,
+                                 const audio_import_app_media_t *p_media) {
+    if (NULL == p_lock || NULL == p_lock->pf_try_lock || NULL == p_lock->pf_unlock ||
+        AUDIO_IMPORT_IDLE != s_state) {
+        plat_log_w("AUDIO_IMPORT unavailable or busy");
+        return 0U;
+    }
+    const audio_import_app_media_t *p_source = (NULL != p_media) ? p_media : &s_tf_media;
+    if (NULL == p_source->p_name || p_source->volume >= FF_VOLUMES || p_source->volume > 9U ||
+        NULL == p_source->pf_acquire || NULL == p_source->pf_present ||
+        NULL == p_source->pf_release) {
+        return 0U;
+    }
+    if (0U == p_source->pf_acquire()) {
+        plat_log_w("AUDIO_IMPORT %s not ready or busy", p_source->p_name);
+        return 0U;
+    }
+    s_media          = *p_source;
+    s_drive[0U]      = (TCHAR)('0' + s_media.volume);
+    s_drive[1U]      = ':';
+    s_drive[2U]      = 0U;
+    s_lock           = *p_lock;
+    s_imported       = 0U;
+    s_conflicts      = 0U;
+    s_failed         = 0U;
+    s_id_count       = 0U;
+    s_id             = 0U;
+    s_state          = AUDIO_IMPORT_SCAN;
+    s_batch_start_ms = plat_tick_get_ms();
+    plat_log_i("AUDIO_IMPORT mounting %s: chunk=%u bytes", s_media.p_name,
+               AUDIO_IMPORT_CHUNK_BYTES);
+    FRESULT ret = f_mount(&s_fs, s_drive, 1U);
+    if (FR_OK == ret) {
+        const TCHAR root[] = {s_drive[0U], ':', '/', 0U};
+        ret                = f_opendir(&s_dir, root);
+    }
+    if (FR_OK != ret) {
+        ++s_failed;
+        plat_log_w("AUDIO_IMPORT mount or open root: ret=%u", (unsigned int)ret);
+        audio_import_complete("stopped");
+        return 0U;
+    }
+    s_dir_open = 1U;
+    return 1U;
+}
+
+uint8_t audio_import_app_is_active(void) {
+    return AUDIO_IMPORT_IDLE != s_state;
+}
+
+uint8_t audio_import_app_succeeded(void) {
+    return AUDIO_IMPORT_IDLE == s_state && 0U != s_imported && 0U == s_conflicts && 0U == s_failed;
+}
+
+void audio_import_app_poll(void) {
+    if (AUDIO_IMPORT_IDLE == s_state) {
+        return;
+    }
+    if (AUDIO_IMPORT_DISCARD != s_state && 0U == s_media.pf_present()) {
+        plat_log_w("AUDIO_IMPORT %s removed", s_media.p_name);
+        audio_import_discard("source removed", 0U, 1U);
+    }
+    switch (s_state) {
+        case AUDIO_IMPORT_SCAN:
+        case AUDIO_IMPORT_FIND:
+            audio_import_directory_step();
+            break;
+        case AUDIO_IMPORT_OPEN_DESTINATION:
+            audio_import_open_destination();
+            break;
+        case AUDIO_IMPORT_COPY:
+            audio_import_copy_step();
+            break;
+        case AUDIO_IMPORT_PUBLISH:
+            audio_import_publish();
+            break;
+        case AUDIO_IMPORT_DISCARD:
+            audio_import_cleanup_step();
+            break;
+        default:
+            break;
+    }
+}
+
+/* end of file ----------------------------------------------------------------------------------*/

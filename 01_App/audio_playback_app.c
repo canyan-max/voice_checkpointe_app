@@ -8,6 +8,7 @@
 
 #include <stddef.h>
 #include <limits.h>
+#include <stdio.h>
 #include <string.h>
 #include "FreeRTOS.h"
 #include "queue.h"
@@ -15,6 +16,7 @@
 #include "task.h"
 #include "ff.h"
 #include "audio_playback_app.h"
+#include "audio_import_app.h"
 #include "audio_pcm_block.h"
 #include "audio_player_service.h"
 #include "mp3_decoder_service.h"
@@ -24,6 +26,7 @@
 #include "hub_display_app.h"
 #include "sd_card_presence_app.h"
 #include "sd_disk_state.h"
+#include "storage_filesystem_service.h"
 
 #define AUDIO_APP_PCM_BLOCK_COUNT             (4U)
 #define AUDIO_APP_START_PREBUFFER_BLOCKS      (AUDIO_APP_PCM_BLOCK_COUNT)
@@ -34,6 +37,7 @@
 #define AUDIO_APP_PLAYER_PRIORITY             (6U)
 #define AUDIO_APP_DECODER_PRIORITY            (5U)
 #define AUDIO_APP_DECODER_WAIT_MS             (20U)
+#define AUDIO_APP_STORAGE_LOCK_MS             (100U)
 #define AUDIO_APP_CS4344_WARMUP_MS            (500U)
 #define AUDIO_APP_CS4344_WARMUP_RATE_HZ       (44100U)
 #define AUDIO_APP_CS4344_WARMUP_SESSION_ID    (UINT32_MAX)
@@ -75,6 +79,7 @@ typedef struct AUDIO_APP_PLAYER_COMMAND_T
     uint8_t                         voice_repeat_count;
     uint8_t                         emergency_active;
     uint32_t                        sd_generation;
+    uint32_t                        track_id;
 } audio_app_player_command_t;
 
 typedef struct AUDIO_APP_DECODE_COMMAND_T
@@ -82,6 +87,7 @@ typedef struct AUDIO_APP_DECODE_COMMAND_T
     audio_data_source_t source;
     uint32_t            session_id;
     uint32_t            sd_generation;
+    uint32_t            track_id;
 } audio_app_decode_command_t;
 
 typedef struct AUDIO_APP_PLAYER_RUNTIME_T
@@ -192,6 +198,101 @@ static const audio_data_source_t audio_app_default_source =
 {
     &audio_app_fatfs_source_ops,
     &audio_app_default_fatfs_source
+};
+
+static SemaphoreHandle_t p_audio_app_storage_lock;
+
+static audio_data_status_t audio_app_storage_open(void *p_context) {
+    const uint32_t *p_id = p_context;
+    if (NULL == p_id || 0U == *p_id) {
+        return AUDIO_DATA_STATUS_PARAM;
+    }
+
+    char      path[AUDIO_LIBRARY_TRACK_PATH_CAPACITY] = {0};
+    const int length = snprintf(path, sizeof(path), AUDIO_LIBRARY_TRACK_PATH_FORMAT,
+                                (unsigned long)*p_id);
+    if (length < 0 || (size_t)length >= sizeof(path)) {
+        return AUDIO_DATA_STATUS_PARAM;
+    }
+    if (pdTRUE !=
+        xSemaphoreTake(p_audio_app_storage_lock, pdMS_TO_TICKS(AUDIO_APP_STORAGE_LOCK_MS))) {
+        plat_log_w("Audio QSPI open lock timeout: id=%lu", (unsigned long)*p_id);
+        return AUDIO_DATA_STATUS_IO;
+    }
+
+    const storage_filesystem_service_ret_t ret = storage_filesystem_service_reader_open(path);
+    (void)xSemaphoreGive(p_audio_app_storage_lock);
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
+        plat_log_w("Audio QSPI open failed: id=%lu ret=%u", (unsigned long)*p_id,
+                   (unsigned int)ret);
+        return AUDIO_DATA_STATUS_IO;
+    }
+    plat_log_i("Audio QSPI opened: id=%lu", (unsigned long)*p_id);
+    return AUDIO_DATA_STATUS_OK;
+}
+
+static audio_data_status_t audio_app_storage_read(void     *p_context,
+                                                  uint8_t  *p_buffer,
+                                                  uint32_t  capacity,
+                                                  uint32_t *p_read_size) {
+    if (NULL == p_context || NULL == p_buffer || 0U == capacity || NULL == p_read_size) {
+        return AUDIO_DATA_STATUS_PARAM;
+    }
+    *p_read_size = 0U;
+    if (pdTRUE !=
+        xSemaphoreTake(p_audio_app_storage_lock, pdMS_TO_TICKS(AUDIO_APP_STORAGE_LOCK_MS))) {
+        plat_log_w("Audio QSPI read lock timeout");
+        return AUDIO_DATA_STATUS_IO;
+    }
+
+    const storage_filesystem_service_ret_t
+        ret = storage_filesystem_service_reader_read(p_buffer, capacity, p_read_size);
+    (void)xSemaphoreGive(p_audio_app_storage_lock);
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
+        plat_log_w("Audio QSPI read failed: ret=%u", (unsigned int)ret);
+        return AUDIO_DATA_STATUS_IO;
+    }
+    return (0U == *p_read_size) ? AUDIO_DATA_STATUS_EOF : AUDIO_DATA_STATUS_OK;
+}
+
+static audio_data_status_t audio_app_storage_seek(void *p_context, uint32_t offset) {
+    if (NULL == p_context) {
+        return AUDIO_DATA_STATUS_PARAM;
+    }
+    if (pdTRUE !=
+        xSemaphoreTake(p_audio_app_storage_lock, pdMS_TO_TICKS(AUDIO_APP_STORAGE_LOCK_MS))) {
+        return AUDIO_DATA_STATUS_IO;
+    }
+    const storage_filesystem_service_ret_t ret = storage_filesystem_service_reader_seek(offset);
+    (void)xSemaphoreGive(p_audio_app_storage_lock);
+    if (STORAGE_FILESYSTEM_SERVICE_RET_PARAM == ret) {
+        return AUDIO_DATA_STATUS_PARAM;
+    }
+    return (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) ? AUDIO_DATA_STATUS_OK : AUDIO_DATA_STATUS_IO;
+}
+
+static void audio_app_storage_close(void *p_context) {
+    if (NULL == p_context) {
+        return;
+    }
+    /* Finish teardown before releasing the decoder session. The lock owner performs
+     * bounded storage operations and cannot wait for the decoder while holding it. */
+    if (pdTRUE != xSemaphoreTake(p_audio_app_storage_lock, portMAX_DELAY)) {
+        plat_log_e("Audio QSPI close lock unavailable");
+        return;
+    }
+    const storage_filesystem_service_ret_t ret = storage_filesystem_service_reader_close();
+    (void)xSemaphoreGive(p_audio_app_storage_lock);
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
+        plat_log_w("Audio QSPI close failed: ret=%u", (unsigned int)ret);
+    }
+}
+
+static const audio_data_source_ops_t s_audio_app_storage_ops = {
+    .open  = audio_app_storage_open,
+    .read  = audio_app_storage_read,
+    .seek  = audio_app_storage_seek,
+    .close = audio_app_storage_close,
 };
 
 static void audio_app_voice_request_release(void)
@@ -663,6 +764,7 @@ static void audio_app_mp3_request_handle(
         decode_command.source = p_command->source;
         decode_command.session_id = p_runtime->session_id;
         decode_command.sd_generation = p_command->sd_generation;
+        decode_command.track_id = p_command->track_id;
         taskENTER_CRITICAL();
         audio_app_decoder_cancelled = 0U;
         audio_app_decoder_inflight = 1U;
@@ -1170,6 +1272,10 @@ static void audio_app_decoder_task(void *p_parameter)
     for(;;)
     {
         (void)xQueueReceive(audio_app_decode_command_queue, &command, portMAX_DELAY);
+        if (0U != command.track_id) {
+            command.source.p_ops     = &s_audio_app_storage_ops;
+            command.source.p_context = &command.track_id;
+        }
         uses_sd = (uint8_t)(&audio_app_fatfs_source_ops == command.source.p_ops);
         completion_bits = AUDIO_APP_PLAYER_NOTIFY_DECODE_DONE;
         stopped = (uint8_t)((0U != audio_app_decoder_is_cancelled()) ||
@@ -1272,7 +1378,7 @@ static void audio_app_decoder_task(void *p_parameter)
     }
 }
 
-platform_err_t audio_playback_app_init(void)
+platform_err_t audio_playback_app_init(SemaphoreHandle_t p_storage_lock)
 {
     uint32_t block_index;
     audio_pcm_block_t *p_block;
@@ -1318,6 +1424,7 @@ platform_err_t audio_playback_app_init(void)
         }
     }
 
+    p_audio_app_storage_lock = p_storage_lock;
     audio_app_decoder_task_handle = xTaskCreateStatic(
         audio_app_decoder_task,
         "mp3_decode",
@@ -1340,6 +1447,32 @@ platform_err_t audio_playback_app_init(void)
         return PLATFORM_ERR_HW;
     }
     return PLATFORM_ERR_OK;
+}
+
+static platform_err_t audio_app_mp3_enqueue(const audio_app_player_command_t *p_command) {
+    if (NULL == p_command || NULL == audio_app_player_command_queue ||
+        NULL == audio_app_player_task_handle) {
+        return PLATFORM_ERR_PARAM;
+    }
+    if (pdPASS != xQueueSend(audio_app_player_command_queue, p_command, 0U)) {
+        return PLATFORM_ERR_BUSY;
+    }
+    (void)xTaskNotify(audio_app_player_task_handle, AUDIO_APP_PLAYER_NOTIFY_COMMAND, eSetBits);
+    return PLATFORM_ERR_OK;
+}
+
+platform_err_t audio_playback_app_play_stored(uint32_t track_id) {
+    if (0U == track_id) {
+        return PLATFORM_ERR_PARAM;
+    }
+    if (NULL == p_audio_app_storage_lock) {
+        return PLATFORM_ERR_HW;
+    }
+    const audio_app_player_command_t command = {
+        .type     = AUDIO_APP_PLAYER_COMMAND_PLAY_MP3,
+        .track_id = track_id,
+    };
+    return audio_app_mp3_enqueue(&command);
 }
 
 platform_err_t audio_playback_app_play(
@@ -1377,14 +1510,7 @@ platform_err_t audio_playback_app_play(
     command.type = AUDIO_APP_PLAYER_COMMAND_PLAY_MP3;
     command.source = *p_source;
     command.sd_generation = sd_generation;
-    if(pdPASS != xQueueSend(audio_app_player_command_queue, &command, 0U))
-    {
-        return PLATFORM_ERR_BUSY;
-    }
-    (void)xTaskNotify(audio_app_player_task_handle,
-                      AUDIO_APP_PLAYER_NOTIFY_COMMAND,
-                      eSetBits);
-    return PLATFORM_ERR_OK;
+    return audio_app_mp3_enqueue(&command);
 }
 
 platform_err_t audio_playback_app_play_default(void)
