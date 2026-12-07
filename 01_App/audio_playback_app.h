@@ -23,6 +23,10 @@ extern "C"
 #define AUDIO_PLAYBACK_APP_VOICE_TEXT_MAX_BYTES  512U
 #define AUDIO_PLAYBACK_APP_CAPTION_MAX_BYTES     (200U)
 
+/* Optional callback runs in the player task; keep it nonblocking.
+ * OK indicates the final speech completed; an error indicates it did not. */
+typedef void (*audio_playback_voice_complete_t)(platform_err_t result);
+
 typedef struct AUDIO_PLAYBACK_VOICE_REQUEST_T {
     bsp_voice_synthesis_encoding_t encoding;
     const uint8_t                 *p_text;
@@ -31,6 +35,7 @@ typedef struct AUDIO_PLAYBACK_VOICE_REQUEST_T {
     const uint8_t                 *p_caption_gbk;
     uint16_t                       caption_size;
     uint8_t                        caption_cycles; /* Zero follows audio end. */
+    audio_playback_voice_complete_t pf_complete;
 } audio_playback_voice_request_t;
 
 /* NULL storage lock leaves QSPI playback unavailable; other sources still work. */

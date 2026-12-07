@@ -22,6 +22,11 @@ extern "C" {
 #endif // end of __cplusplus
 /* define ---------------------------------------------------------------------------------------*/
 
+/* V1 header and CRC (14 bytes), two lengths per item, plus text. */
+#define CHECKPOINT_CONFIG_FILE_MAX_BYTES \
+    (14U + CHECKPOINT_CONFIG_ITEM_COUNT * (4U + CHECKPOINT_CONFIG_VOICE_TEXT_MAX_BYTES + \
+                                           CHECKPOINT_CONFIG_DISPLAY_TEXT_MAX_BYTES))
+
 /* typedef --------------------------------------------------------------------------------------*/
 
 /* variables ------------------------------------------------------------------------------------*/
@@ -32,6 +37,11 @@ extern "C" {
 storage_filesystem_service_ret_t checkpoint_config_storage_load(checkpoint_config_t *p_config);
 storage_filesystem_service_ret_t
 checkpoint_config_storage_save(const checkpoint_config_t *p_config);
+
+/* Caller holds the storage lock. Valid saved config retains its ID; absent or
+ * malformed config adopts the external ID. Storage I/O errors abort the import. */
+storage_filesystem_service_ret_t checkpoint_config_storage_import(const uint8_t *p_data,
+                                                                  uint32_t       size);
 
 #ifdef __cplusplus
 }

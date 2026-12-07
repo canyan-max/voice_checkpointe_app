@@ -31,8 +31,10 @@
 
 /* variables ------------------------------------------------------------------------------------*/
 /* Startup load and runtime saves are serialized; no large RTOS stack buffer. */
-static uint8_t       s_config_file[CONFIG_MAX_BYTES];
-static const uint8_t s_config_magic[CONFIG_MAGIC_BYTES] = {'C', 'P', 'C', 'F'};
+_Static_assert(CONFIG_MAX_BYTES == CHECKPOINT_CONFIG_FILE_MAX_BYTES, "Configuration size mismatch");
+static uint8_t             s_config_file[CONFIG_MAX_BYTES];
+static checkpoint_config_t s_import_config;
+static const uint8_t       s_config_magic[CONFIG_MAGIC_BYTES] = {'C', 'P', 'C', 'F'};
 
 /* private  functions  --------------------------------------------------------------------------*/
 static uint32_t config_crc(const uint8_t *p_data, uint32_t size) {
@@ -92,20 +94,19 @@ static uint32_t config_encode(const checkpoint_config_t *p_config) {
     return offset;
 }
 
-static uint8_t config_decode(checkpoint_config_t *p_config, uint32_t size) {
-    if ((size < CONFIG_MIN_BYTES) || (size > sizeof(s_config_file)) ||
-        (0 != memcmp(s_config_file, s_config_magic, CONFIG_MAGIC_BYTES)) ||
-        (CONFIG_VERSION != s_config_file[4U]) ||
-        (0U == config_settings_valid(s_config_file[6U], s_config_file[7U], s_config_file[8U],
-                                     s_config_file[9U]))) {
+static uint8_t config_decode(checkpoint_config_t *p_config, const uint8_t *p_data, uint32_t size) {
+    if ((size < CONFIG_MIN_BYTES) || (size > CONFIG_MAX_BYTES) ||
+        (0 != memcmp(p_data, s_config_magic, CONFIG_MAGIC_BYTES)) ||
+        (CONFIG_VERSION != p_data[4U]) ||
+        (0U == config_settings_valid(p_data[6U], p_data[7U], p_data[8U], p_data[9U]))) {
         return 0U;
     }
     const uint32_t end          = size - CONFIG_CRC_BYTES;
     uint32_t       expected_crc = 0U;
     for (uint32_t i = 0U; i < CONFIG_CRC_BYTES; i++) {
-        expected_crc |= (uint32_t)s_config_file[end + i] << (8U * i);
+        expected_crc |= (uint32_t)p_data[end + i] << (8U * i);
     }
-    if (expected_crc != config_crc(s_config_file, end)) {
+    if (expected_crc != config_crc(p_data, end)) {
         return 0U;
     }
 
@@ -119,8 +120,8 @@ static uint8_t config_decode(checkpoint_config_t *p_config, uint32_t size) {
             if (CONFIG_LENGTH_BYTES > (end - offset)) {
                 return 0U;
             }
-            const uint16_t length = (uint16_t)((uint16_t)s_config_file[offset] |
-                                               ((uint16_t)s_config_file[offset + 1U] << 8U));
+            const uint16_t length = (uint16_t)((uint16_t)p_data[offset] |
+                                               ((uint16_t)p_data[offset + 1U] << 8U));
             offset += CONFIG_LENGTH_BYTES;
             if ((length > limits[j]) || (length > (end - offset))) {
                 return 0U;
@@ -135,43 +136,40 @@ static uint8_t config_decode(checkpoint_config_t *p_config, uint32_t size) {
     }
 
     /* Only apply after every field has passed validation. */
-    p_config->device_id       = s_config_file[5U];
-    p_config->voice_repeat    = s_config_file[6U];
-    p_config->display_repeat  = s_config_file[7U];
-    p_config->pir_enabled     = s_config_file[8U];
-    p_config->pir_item_number = s_config_file[9U];
+    p_config->device_id       = p_data[5U];
+    p_config->voice_repeat    = p_data[6U];
+    p_config->display_repeat  = p_data[7U];
+    p_config->pir_enabled     = p_data[8U];
+    p_config->pir_item_number = p_data[9U];
     for (uint32_t i = 0U; i < CHECKPOINT_CONFIG_ITEM_COUNT; i++) {
         checkpoint_item_config_t *p_item = &p_config->items[i];
         p_item->voice_text_size          = lengths[i][0U];
         p_item->display_text_size        = lengths[i][1U];
-        memcpy(p_item->voice_text, &s_config_file[offsets[i][0U]], p_item->voice_text_size);
-        memcpy(p_item->display_text, &s_config_file[offsets[i][1U]], p_item->display_text_size);
+        memcpy(p_item->voice_text, &p_data[offsets[i][0U]], p_item->voice_text_size);
+        memcpy(p_item->display_text, &p_data[offsets[i][1U]], p_item->display_text_size);
     }
     return 1U;
 }
 
-/* exported functions ---------------------------------------------------------------------------*/
-storage_filesystem_service_ret_t checkpoint_config_storage_load(checkpoint_config_t *p_config) {
-    if (NULL == p_config) {
-        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
-    }
+/* Distinguish a missing or malformed configuration from a storage error. */
+static storage_filesystem_service_ret_t config_load(checkpoint_config_t *p_config,
+                                                    uint8_t             *p_unconfigured) {
+    *p_unconfigured = 0U;
     storage_filesystem_service_ret_t
         ret = storage_filesystem_service_file_open(CONFIG_PATH,
                                                    STORAGE_FILESYSTEM_SERVICE_OPEN_READ);
     if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
+        *p_unconfigured = (STORAGE_FILESYSTEM_SERVICE_RET_NOT_FOUND == ret);
         return ret;
     }
     uint32_t size = 0U;
     ret           = storage_filesystem_service_file_size_get(&size);
-    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) {
-        if ((size < CONFIG_MIN_BYTES) || (size > sizeof(s_config_file))) {
-            ret = STORAGE_FILESYSTEM_SERVICE_RET_CORRUPT;
-        } else {
-            uint32_t read_size = 0U;
-            ret = storage_filesystem_service_file_read(s_config_file, size, &read_size);
-            if ((STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) && (size != read_size)) {
-                ret = STORAGE_FILESYSTEM_SERVICE_RET_CORRUPT;
-            }
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret && size >= CONFIG_MIN_BYTES &&
+        size <= sizeof(s_config_file)) {
+        uint32_t read_size = 0U;
+        ret                = storage_filesystem_service_file_read(s_config_file, size, &read_size);
+        if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret && size != read_size) {
+            ret = STORAGE_FILESYSTEM_SERVICE_RET_HW;
         }
     }
     const storage_filesystem_service_ret_t close_ret = storage_filesystem_service_file_close();
@@ -181,8 +179,20 @@ storage_filesystem_service_ret_t checkpoint_config_storage_load(checkpoint_confi
     if (STORAGE_FILESYSTEM_SERVICE_RET_OK != close_ret) {
         return close_ret;
     }
-    return (0U != config_decode(p_config, size)) ? STORAGE_FILESYSTEM_SERVICE_RET_OK
-                                                 : STORAGE_FILESYSTEM_SERVICE_RET_CORRUPT;
+    if (0U == config_decode(p_config, s_config_file, size)) {
+        *p_unconfigured = 1U;
+        return STORAGE_FILESYSTEM_SERVICE_RET_CORRUPT;
+    }
+    return STORAGE_FILESYSTEM_SERVICE_RET_OK;
+}
+
+/* exported functions ---------------------------------------------------------------------------*/
+storage_filesystem_service_ret_t checkpoint_config_storage_load(checkpoint_config_t *p_config) {
+    if (NULL == p_config) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    uint8_t unconfigured = 0U;
+    return config_load(p_config, &unconfigured);
 }
 
 storage_filesystem_service_ret_t
@@ -214,6 +224,27 @@ checkpoint_config_storage_save(const checkpoint_config_t *p_config) {
         return close_ret;
     }
     return storage_filesystem_service_file_replace(CONFIG_TEMP_PATH, CONFIG_PATH);
+}
+
+storage_filesystem_service_ret_t checkpoint_config_storage_import(const uint8_t *p_data,
+                                                                  uint32_t       size) {
+    if (NULL == p_data) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    uint8_t                                unconfigured = 0U;
+    const storage_filesystem_service_ret_t ret = config_load(&s_import_config, &unconfigured);
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret && 0U == unconfigured) {
+        return ret;
+    }
+
+    const uint8_t saved_id = s_import_config.device_id;
+    if (0U == config_decode(&s_import_config, p_data, size)) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_CORRUPT;
+    }
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) {
+        s_import_config.device_id = saved_id;
+    }
+    return checkpoint_config_storage_save(&s_import_config);
 }
 
 /* end of file ----------------------------------------------------------------------------------*/

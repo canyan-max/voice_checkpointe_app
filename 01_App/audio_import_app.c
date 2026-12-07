@@ -14,6 +14,7 @@
 #include "task.h"
 #include "ff.h"
 #include "audio_import_app.h"
+#include "checkpoint_config_storage.h"
 #include "plat_log.h"
 #include "plat_sys.h"
 #include "sd_card_presence_app.h"
@@ -30,6 +31,7 @@
 #define AUDIO_IMPORT_CHUNK_BYTES (1024U)
 #define AUDIO_IMPORT_PROGRESS_MS (2000U)
 #define AUDIO_IMPORT_MAX_IDS (128U)
+#define AUDIO_IMPORT_CONFIG_LOCK_WAIT_MS (2000U)
 
 _Static_assert(1 == FF_LFN_UNICODE, "Audio import expects FatFs UTF-16 file names");
 
@@ -37,6 +39,7 @@ _Static_assert(1 == FF_LFN_UNICODE, "Audio import expects FatFs UTF-16 file name
 
 typedef enum AUDIO_IMPORT_STATE_T {
     AUDIO_IMPORT_IDLE = 0U,
+    AUDIO_IMPORT_CONFIG,
     AUDIO_IMPORT_SCAN,
     AUDIO_IMPORT_FIND,
     AUDIO_IMPORT_OPEN_DESTINATION,
@@ -52,13 +55,18 @@ typedef struct AUDIO_IMPORT_ENTRY_T {
 
 /* variables ------------------------------------------------------------------------------------*/
 
-static audio_import_state_t     s_state;
-static audio_import_app_lock_t  s_lock;
-static audio_import_app_media_t s_media;
-static FATFS                    s_fs;
-static DIR                      s_dir;
-static FIL                      s_file;
-static FILINFO                  s_info;
+static audio_import_state_t       s_state;
+static audio_import_save_config_t pf_save_config;
+static audio_import_result_t      s_config_result;
+static uint8_t                    s_config_data[CHECKPOINT_CONFIG_FILE_MAX_BYTES];
+static uint32_t                   s_config_size;
+static uint32_t                   s_config_read_ms;
+static audio_import_app_lock_t    s_lock;
+static audio_import_app_media_t   s_media;
+static FATFS                      s_fs;
+static DIR                        s_dir;
+static FIL                        s_file;
+static FILINFO                    s_info;
 /* The media worker owns all buffers and handles for the current batch. */
 static audio_import_entry_t s_ids[AUDIO_IMPORT_MAX_IDS];
 static TCHAR                s_source_path[AUDIO_IMPORT_PATH_CAPACITY];
@@ -263,6 +271,53 @@ static void audio_import_entry_open(void) {
     s_state            = AUDIO_IMPORT_OPEN_DESTINATION;
     plat_log_i("AUDIO_IMPORT copying id=%lu bytes=%lu", (unsigned long)s_id,
                (unsigned long)s_file_size);
+}
+
+static void audio_import_config_step(void) {
+    if (0U == s_config_size) {
+        const TCHAR   path[]   = {s_drive[0U], ':', '/', 'c', 'h', 'e', 'c', 'k', 'p',
+                                  'o',         'i', 'n', 't', '.', 'c', 'f', 'g', 0U};
+        const FRESULT open_ret = f_open(&s_file, path, FA_READ);
+        if (FR_NO_FILE == open_ret) {
+            s_state = AUDIO_IMPORT_SCAN;
+            return;
+        }
+        s_config_result = AUDIO_IMPORT_RESULT_FAILED;
+        if (FR_OK != open_ret) {
+            plat_log_w("CONFIG_IMPORT open: ret=%u", (unsigned int)open_ret);
+            s_state = AUDIO_IMPORT_SCAN;
+            return;
+        }
+        s_file_open            = 1U;
+        const FSIZE_t size     = f_size(&s_file);
+        UINT          got      = 0U;
+        FRESULT       read_ret = FR_INVALID_PARAMETER;
+        if (0U != size && size <= sizeof(s_config_data)) {
+            read_ret = f_read(&s_file, s_config_data, (UINT)size, &got);
+        }
+        const FRESULT close_ret = audio_import_source_close();
+        if (FR_OK != read_ret || size != got || FR_OK != close_ret) {
+            plat_log_w("CONFIG_IMPORT read failed: ret=%u close=%u bytes=%u",
+                       (unsigned int)read_ret, (unsigned int)close_ret, (unsigned int)got);
+            s_state = AUDIO_IMPORT_SCAN;
+            return;
+        }
+        s_config_size    = (uint32_t)got;
+        s_config_read_ms = plat_tick_get_ms();
+    }
+
+    if (0U == s_lock.pf_try_lock()) {
+        if ((uint32_t)(plat_tick_get_ms() - s_config_read_ms) >= AUDIO_IMPORT_CONFIG_LOCK_WAIT_MS) {
+            plat_log_w("CONFIG_IMPORT QSPI busy");
+            s_state = AUDIO_IMPORT_SCAN;
+        }
+        return;
+    }
+    if (0U != pf_save_config(s_config_data, s_config_size)) {
+        s_config_result = AUDIO_IMPORT_RESULT_OK;
+    }
+    s_lock.pf_unlock();
+    s_state = AUDIO_IMPORT_SCAN;
 }
 
 static void audio_import_directory_step(void) {
@@ -490,9 +545,10 @@ void audio_import_app_log_catalog(void) {
 }
 
 uint8_t audio_import_app_request(const audio_import_app_lock_t  *p_lock,
-                                 const audio_import_app_media_t *p_media) {
+                                 const audio_import_app_media_t *p_media,
+                                 audio_import_save_config_t      pf_config_save) {
     if (NULL == p_lock || NULL == p_lock->pf_try_lock || NULL == p_lock->pf_unlock ||
-        AUDIO_IMPORT_IDLE != s_state) {
+        NULL == pf_config_save || AUDIO_IMPORT_IDLE != s_state) {
         plat_log_w("AUDIO_IMPORT unavailable or busy");
         return 0U;
     }
@@ -511,12 +567,15 @@ uint8_t audio_import_app_request(const audio_import_app_lock_t  *p_lock,
     s_drive[1U]      = ':';
     s_drive[2U]      = 0U;
     s_lock           = *p_lock;
+    pf_save_config   = pf_config_save;
+    s_config_result  = AUDIO_IMPORT_RESULT_NOT_FOUND;
+    s_config_size    = 0U;
     s_imported       = 0U;
     s_conflicts      = 0U;
     s_failed         = 0U;
     s_id_count       = 0U;
     s_id             = 0U;
-    s_state          = AUDIO_IMPORT_SCAN;
+    s_state          = AUDIO_IMPORT_CONFIG;
     s_batch_start_ms = plat_tick_get_ms();
     plat_log_i("AUDIO_IMPORT mounting %s: chunk=%u bytes", s_media.p_name,
                AUDIO_IMPORT_CHUNK_BYTES);
@@ -539,8 +598,14 @@ uint8_t audio_import_app_is_active(void) {
     return AUDIO_IMPORT_IDLE != s_state;
 }
 
-uint8_t audio_import_app_succeeded(void) {
-    return AUDIO_IMPORT_IDLE == s_state && 0U != s_imported && 0U == s_conflicts && 0U == s_failed;
+audio_import_batch_result_t audio_import_app_result(void) {
+    audio_import_result_t mp3 = AUDIO_IMPORT_RESULT_NOT_FOUND;
+    if (0U != s_conflicts || 0U != s_failed) {
+        mp3 = AUDIO_IMPORT_RESULT_FAILED;
+    } else if (0U != s_imported) {
+        mp3 = AUDIO_IMPORT_RESULT_OK;
+    }
+    return (audio_import_batch_result_t){.config = s_config_result, .mp3 = mp3};
 }
 
 void audio_import_app_poll(void) {
@@ -552,6 +617,9 @@ void audio_import_app_poll(void) {
         audio_import_discard("source removed", 0U, 1U);
     }
     switch (s_state) {
+        case AUDIO_IMPORT_CONFIG:
+            audio_import_config_step();
+            break;
         case AUDIO_IMPORT_SCAN:
         case AUDIO_IMPORT_FIND:
             audio_import_directory_step();

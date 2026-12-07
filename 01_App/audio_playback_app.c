@@ -142,6 +142,7 @@ static TaskHandle_t  audio_app_player_task_handle;
 static TaskHandle_t  audio_app_decoder_task_handle;
 static volatile uint8_t audio_app_ignore_output_events;
 static volatile uint8_t audio_app_voice_request_pending;
+static audio_playback_voice_complete_t pf_audio_app_voice_complete;
 static uint8_t audio_app_voice_text[AUDIO_PLAYBACK_APP_VOICE_TEXT_MAX_BYTES];
 /* One caption snapshot until the player passes it to the display buffer. */
 static uint8_t g_audio_app_caption[AUDIO_PLAYBACK_APP_CAPTION_MAX_BYTES];
@@ -177,6 +178,7 @@ static platform_err_t audio_app_cs4344_warmup(void);
 static void audio_app_player_task(void *p_parameter);
 static void audio_app_decoder_task(void *p_parameter);
 static void audio_app_voice_request_release(void);
+static void audio_app_voice_request_finish(platform_err_t result);
 static void audio_app_player_commands_process(
     audio_app_player_runtime_t *p_runtime);
 static void audio_app_voice_synthesis_process(void);
@@ -298,8 +300,18 @@ static const audio_data_source_ops_t s_audio_app_storage_ops = {
 static void audio_app_voice_request_release(void)
 {
     taskENTER_CRITICAL();
+    pf_audio_app_voice_complete = NULL;
     audio_app_voice_request_pending = 0U;
     taskEXIT_CRITICAL();
+}
+
+static void audio_app_voice_request_finish(platform_err_t result) {
+    /* The reservation keeps the callback stable until this request is released. */
+    const audio_playback_voice_complete_t pf_complete = pf_audio_app_voice_complete;
+    if (NULL != pf_complete) {
+        pf_complete(result);
+    }
+    audio_app_voice_request_release();
 }
 
 /* Gate the built-in SD source only; a debounced snapshot is not a hotplug lock. */
@@ -838,14 +850,14 @@ static void audio_app_voice_synthesis_request_handle(
     {
         plat_log_w("Voice synthesis request rejected: player busy, state=%u",
                    (unsigned int)player_state);
-        audio_app_voice_request_release();
+        audio_app_voice_request_finish(PLATFORM_ERR_BUSY);
         return;
     }
 
     ret = audio_app_voice_ready_wait(plat_tick_get_ms(), 0U);
     if (PLATFORM_ERR_OK != ret) {
         plat_log_w("Voice synthesis request rejected: chip not ready, ret=%d", (int32_t)ret);
-        audio_app_voice_request_release();
+        audio_app_voice_request_finish(ret);
         return;
     }
 
@@ -877,7 +889,7 @@ static void audio_app_voice_synthesis_request_handle(
         }
     } else {
         plat_log_e("Voice synthesis start failed, ret=%d", (int32_t)ret);
-        audio_app_voice_request_release();
+        audio_app_voice_request_finish(ret);
     }
 }
 
@@ -922,7 +934,7 @@ static void audio_app_stop_handle(void)
     audio_app_voice_presentation_abort();
     if(AUDIO_PLAYER_SERVICE_STATE_PLAYING_VOICE_SYNTHESIS == player_state)
     {
-        audio_app_voice_request_release();
+        audio_app_voice_request_finish(PLATFORM_ERR_BUSY);
     }
     plat_log_i("Audio playback stopped");
 }
@@ -948,7 +960,7 @@ static void audio_app_emergency_handle(uint8_t emergency_active)
     if((0U != emergency_active) &&
        (AUDIO_PLAYER_SERVICE_STATE_PLAYING_VOICE_SYNTHESIS == player_state))
     {
-        audio_app_voice_request_release();
+        audio_app_voice_request_finish(PLATFORM_ERR_BUSY);
     }
     plat_log_i("Audio emergency=%u ret=%d",
                (unsigned int)emergency_active,
@@ -1010,7 +1022,7 @@ static void audio_app_voice_synthesis_process(void)
             plat_log_e("Voice synthesis process failed, ret=%d", (int32_t)ret);
         }
         audio_app_voice_presentation_abort();
-        audio_app_voice_request_release();
+        audio_app_voice_request_finish(ret);
         return;
     }
     if(0U != (event & BSP_VOICE_SYNTHESIS_EVENT_COMMAND_ACCEPTED))
@@ -1021,7 +1033,7 @@ static void audio_app_voice_synthesis_process(void)
     {
         plat_log_e("Voice synthesis command rejected");
         audio_app_voice_presentation_abort();
-        audio_app_voice_request_release();
+        audio_app_voice_request_finish(PLATFORM_ERR_HW);
         return;
     }
     if(0U != (event & BSP_VOICE_SYNTHESIS_EVENT_SPEAKING))
@@ -1032,7 +1044,7 @@ static void audio_app_voice_synthesis_process(void)
     {
         plat_log_i("Voice synthesis playback complete");
         audio_app_voice_presentation_finish();
-        audio_app_voice_request_release();
+        audio_app_voice_request_finish(PLATFORM_ERR_OK);
         plat_log_i("Audio player stack min free=%lu words",
                    (unsigned long)uxTaskGetStackHighWaterMark(NULL));
     }
@@ -1540,6 +1552,7 @@ platform_err_t audio_playback_app_voice_request(
         taskEXIT_CRITICAL();
         return PLATFORM_ERR_BUSY;
     }
+    pf_audio_app_voice_complete = p_request->pf_complete;
     audio_app_voice_request_pending = 1U;
     taskEXIT_CRITICAL();
 
