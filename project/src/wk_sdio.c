@@ -104,7 +104,7 @@ void wk_sdio2_init(void)
   gpio_init(SDDIO2_TFCMD_PA3_GPIO_PORT, &gpio_init_struct);
 
   /* configure param */
-  sdio_clock_config(SDIO2, 4U, SDIO_CLOCK_EDGE_RISING);
+  sdio_clock_config(SDIO2, 4, SDIO_CLOCK_EDGE_RISING);
   sdio_power_saving_mode_enable(SDIO2, FALSE);
   sdio_flow_control_enable(SDIO2, FALSE);
   sdio_clock_bypass(SDIO2, FALSE);

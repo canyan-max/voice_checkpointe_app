@@ -659,6 +659,10 @@ void start_or_test_f(void *pvParameters)
   /* Infinite loop */
   while(1)
   {
+    /* when use usb,the function wk_usb_app_task() will be generated,
+       which is the usb application layer code that users can improve themselves */
+    wk_usb_app_task();
+
   /* add user code begin start_or_test_f 1 */
   /* add user code end start_or_test_f 1 */
   }

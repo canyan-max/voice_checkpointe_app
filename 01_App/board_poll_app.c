@@ -29,7 +29,7 @@
 #define BOARD_POLL_KEY_DOUBLE_CLICK_MS  (300U)
 #define BOARD_POLL_FIRST_SW             (3U)
 #define BOARD_POLL_FIRST_KEY            (2U)
-#define BOARD_POLL_VOLUME_STEP          (5U)
+#define BOARD_POLL_VOLUME_STEP          (1U)
 #define BOARD_POLL_I2C_TIMEOUT_MS       (100U)
 
 /* typedef --------------------------------------------------------------------------------------*/
@@ -67,7 +67,7 @@ static platform_err_t board_poll_volume_init(void) {
 static void board_poll_volume_step(uint8_t index) {
     if (0U == s_volume_ready) {
         const platform_err_t ret = board_poll_volume_init();
-        plat_log_i("SW%u audio volume retry init ret=%d, volume=%u%%",
+        plat_log_i("SW%u audio volume retry init ret=%d, volume level=%u",
                    (unsigned int)(index + BOARD_POLL_FIRST_SW), (int)ret,
                    (unsigned int)s_volume_level);
         if (PLATFORM_ERR_OK != ret) {
@@ -83,7 +83,7 @@ static void board_poll_volume_step(uint8_t index) {
     if (PLATFORM_ERR_OK != ret) {
         s_volume_ready = 0U;
     }
-    plat_log_i("SW%u audio volume step=%d ret=%d, volume=%u%%",
+    plat_log_i("SW%u audio volume step=%d ret=%d, volume level=%u",
                (unsigned int)(index + BOARD_POLL_FIRST_SW), (int)step, (int)ret,
                (unsigned int)s_volume_level);
 }
@@ -184,7 +184,7 @@ void board_poll_app_prepare(void) {
                "hold SW3=media import selection, hold SW4=OTA selection");
     plat_log_i("Board keys: double-click SW3=QSPI MP3 id 1, SW4=id 2");
     const platform_err_t ret = board_poll_volume_init();
-    plat_log_i("Audio volume service init ret=%d, volume=%u%%", (int)ret,
+    plat_log_i("Audio volume service init ret=%d, volume level=%u", (int)ret,
                (unsigned int)s_volume_level);
 }
 

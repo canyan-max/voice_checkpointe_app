@@ -97,8 +97,8 @@
             <ModeSub name="Mode" value="SD_4_bit"/>
         </Mode>
         <Parameters>
-            <ParametersSub name="Clock_division" value="10"/>
-            <ParametersSub name="ClockFrequency" value="12000000"/>
+            <ParametersSub name="Clock_division" value="4"/>
+            <ParametersSub name="ClockFrequency" value="24000000"/>
         </Parameters>
     </SDIO2>
     <SPI3>
@@ -493,10 +493,10 @@
             <Parameters name="Label" value="HUB_OE_PC6"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PC7">
-            <Parameters name="Label" value="LED_OUT_B_PC7"/>
+            <Parameters name="Label" value="LED_OUT_R_PC7"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PC8">
-            <Parameters name="Label" value="LED_OUT_R_PC8"/>
+            <Parameters name="Label" value="LED_OUT_B_PC8"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PC9">
             <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>

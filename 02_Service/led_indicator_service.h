@@ -24,10 +24,18 @@ extern "C" {
 
 /* typedef --------------------------------------------------------------------------------------*/
 
+typedef enum LED_INDICATOR_VOICE_STATE_T {
+    LED_INDICATOR_VOICE_OFF = 0U,
+    LED_INDICATOR_VOICE_RED,
+    LED_INDICATOR_VOICE_BLUE
+} led_indicator_voice_state_t;
+
 /* variables ------------------------------------------------------------------------------------*/
 
 /* function  ------------------------------------------------------------------------------------*/
 
+platform_err_t led_indicator_service_init(void);
+platform_err_t led_indicator_service_voice_set(led_indicator_voice_state_t state);
 platform_err_t led_indicator_service_upgrade_set(bool on);
 
 #ifdef __cplusplus
