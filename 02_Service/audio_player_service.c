@@ -14,6 +14,7 @@
 #define AUDIO_PLAYER_SERVICE_VOICE_STOP_TIMEOUT_MS  100U
 #define AUDIO_PLAYER_VOICE_ROUND_GAP_MS             (35U)
 #define AUDIO_PLAYER_VOICE_ROUND_TIMEOUT_MS         (180000U)
+#define AUDIO_PLAYER_VOICE_HANDOFF_START_TIMEOUT_MS  (2000U)
 
 static platform_err_t audio_player_service_half_write(
     audio_player_service_t  *p_service,
@@ -188,6 +189,7 @@ audio_player_service_voice_round_start(audio_player_voice_session_t *p_voice,
         p_voice->phase_started_ms = now_ms;
         p_voice->waiting_next     = 0U;
         p_voice->round_confirmed  = 0U;
+        p_voice->busy_seen        = 0U;
     }
     return ret;
 }
@@ -200,6 +202,10 @@ audio_player_service_voice_cancel(audio_player_service_t *p_service) {
         /* The previous round is already idle. */
         return PLATFORM_ERR_OK;
     }
+    /* UART transmit completion does not confirm the chip stopped speaking. */
+    p_service->voice_ready      = 0U;
+    p_service->voice_probe_sent = 0U;
+    p_service->voice_handoff_pending = 1U;
     return bsp_voice_synthesis_stop(AUDIO_PLAYER_SERVICE_VOICE_STOP_TIMEOUT_MS);
 }
 
@@ -249,6 +255,21 @@ platform_err_t audio_player_service_voice_ready_poll(audio_player_service_t *p_s
     return PLATFORM_ERR_BUSY;
 }
 
+platform_err_t audio_player_service_voice_handoff_poll(audio_player_service_t *p_service,
+                                                       uint32_t                probe_timeout_ms) {
+    const platform_err_t ready_ret = audio_player_service_voice_ready_poll(p_service,
+                                                                           probe_timeout_ms);
+    if (PLATFORM_ERR_OK != ready_ret) {
+        return ready_ret;
+    }
+    uint8_t              busy     = 0U;
+    const platform_err_t busy_ret = bsp_voice_synthesis_busy_get(&busy);
+    if (PLATFORM_ERR_OK != busy_ret) {
+        return busy_ret;
+    }
+    return (0U == busy) ? PLATFORM_ERR_OK : PLATFORM_ERR_BUSY;
+}
+
 platform_err_t audio_player_service_voice_synthesis_start(
     audio_player_service_t        *p_service,
     bsp_voice_synthesis_encoding_t encoding,
@@ -289,12 +310,14 @@ platform_err_t audio_player_service_voice_synthesis_start(
         .send_timeout_ms = timeout_ms,
         .text_size       = text_size,
         .remaining       = (0U == repeat_count) ? 1U : repeat_count,
+        .require_busy_cycle = p_service->voice_handoff_pending,
     };
     ret = audio_player_service_voice_round_start(&p_service->voice, now_ms);
     if (PLATFORM_ERR_OK != ret) {
         (void)audio_player_service_voice_finish(p_service);
         return ret;
     }
+    p_service->voice_handoff_pending = 0U;
     p_service->state = AUDIO_PLAYER_SERVICE_STATE_PLAYING_VOICE_SYNTHESIS;
     return PLATFORM_ERR_OK;
 }
@@ -349,6 +372,29 @@ platform_err_t audio_player_service_voice_synthesis_process(
     if (0U != (*p_event & (BSP_VOICE_SYNTHESIS_EVENT_COMMAND_ACCEPTED |
                            BSP_VOICE_SYNTHESIS_EVENT_SPEAKING))) {
         p_voice->round_confirmed = 1U;
+    }
+    if (0U != p_voice->require_busy_cycle) {
+        /* A late STOP/STATUS reply can look like the new round's IDLE.
+         * After a handoff only the new round's BUSY cycle can complete it. */
+        uint8_t busy = 0U;
+        ret = bsp_voice_synthesis_busy_get(&busy);
+        if (PLATFORM_ERR_OK != ret ||
+            (0U == busy && 0U == p_voice->busy_seen &&
+             elapsed_ms >= AUDIO_PLAYER_VOICE_HANDOFF_START_TIMEOUT_MS)) {
+            (void)audio_player_service_voice_cancel(p_service);
+            (void)audio_player_service_voice_finish(p_service);
+            return (PLATFORM_ERR_OK != ret) ? ret : PLATFORM_ERR_TIMEOUT;
+        }
+        if (0U != busy || 0U == p_voice->busy_seen) {
+            p_voice->busy_seen |= busy;
+            *p_event = (bsp_voice_synthesis_event_t)((uint32_t)*p_event &
+                                                   ~(uint32_t)BSP_VOICE_SYNTHESIS_EVENT_IDLE);
+        } else {
+            p_voice->require_busy_cycle = 0U;
+            p_voice->round_confirmed = 1U;
+            *p_event = (bsp_voice_synthesis_event_t)((uint32_t)*p_event |
+                                                   (uint32_t)BSP_VOICE_SYNTHESIS_EVENT_IDLE);
+        }
     }
     if (0U != (*p_event & BSP_VOICE_SYNTHESIS_EVENT_IDLE)) {
         if (0U != p_voice->round_confirmed) {

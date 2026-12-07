@@ -1,7 +1,7 @@
 /**
  **************************************************************************************************
  *@file               :   board_media_app.c
- *@brief              :   Board menu and voice feedback for media import and firmware upgrades.
+ *@brief              :   Media task, selection menu and feedback for import and upgrades.
  *@version            :   V1.0
  *@note               :   1 tab == 4 spaces!
  **************************************************************************************************
@@ -9,6 +9,8 @@
 
 /* includes -------------------------------------------------------------------------------------*/
 #include <string.h>
+#include "FreeRTOS.h"
+#include "task.h"
 #include "board_media_app.h"
 #include "audio_playback_app.h"
 #include "plat_log.h"
@@ -18,8 +20,18 @@
 #define BOARD_MEDIA_FEEDBACK_WAIT_MS  (8000U)
 #define BOARD_MEDIA_FEEDBACK_RETRY_MS (100U)
 #define BOARD_MEDIA_REBOOT_VOICE_WAIT_MS (20000U)
+#define BOARD_MEDIA_STACK_WORDS          (1536U)
+#define BOARD_MEDIA_IDLE_MS              (10U)
+#define BOARD_MEDIA_ACTIVE_MS            (1U)
 
 /* typedef --------------------------------------------------------------------------------------*/
+typedef enum BOARD_MEDIA_REQUEST_T {
+    BOARD_MEDIA_REQUEST_TF = 1U,
+    BOARD_MEDIA_REQUEST_USB,
+    BOARD_MEDIA_REQUEST_AUDIO_IMPORT_TF,
+    BOARD_MEDIA_REQUEST_AUDIO_IMPORT_USB,
+} board_media_request_t;
+
 typedef enum BOARD_MEDIA_MENU_STATE_T {
     BOARD_MEDIA_MENU_IDLE = 0U,
     BOARD_MEDIA_MENU_WAIT_RELEASE,
@@ -61,8 +73,104 @@ typedef struct BOARD_MEDIA_MENU_T {
 static board_media_menu_t s_menu;
 /* The key task and player completion callback share this flag. */
 static board_media_reboot_t s_reboot;
+/* One task owns USB Host, both upgrade ports and media import until reset.
+ * Keep the existing worker stack budget. */
+static StackType_t                s_task_stack[BOARD_MEDIA_STACK_WORDS];
+static StaticTask_t               s_task_tcb;
+static TaskHandle_t               p_media_task;
+static board_media_io_t           s_io;
+static audio_import_app_lock_t    s_import_lock;
+static audio_import_save_config_t pf_save_config;
 
 /* private  functions  --------------------------------------------------------------------------*/
+static uint8_t board_media_upgrade_active(void) {
+    return (0U != s_io.usb_upgrade.pf_is_active() || 0U != s_io.tf_upgrade.pf_is_active());
+}
+
+static uint32_t board_media_import_result_events(void) {
+    const audio_import_batch_result_t batch  = audio_import_app_result();
+    uint32_t                          result = BOARD_MEDIA_EVENT_IMPORT_DONE;
+    if (AUDIO_IMPORT_RESULT_OK == batch.config) {
+        result |= BOARD_MEDIA_EVENT_CONFIG_OK;
+    } else if (AUDIO_IMPORT_RESULT_FAILED == batch.config) {
+        result |= BOARD_MEDIA_EVENT_CONFIG_FAILED;
+    }
+    if (AUDIO_IMPORT_RESULT_OK == batch.mp3) {
+        result |= BOARD_MEDIA_EVENT_MP3_OK;
+    } else if (AUDIO_IMPORT_RESULT_FAILED == batch.mp3) {
+        result |= BOARD_MEDIA_EVENT_MP3_FAILED;
+    }
+    return result;
+}
+
+static uint32_t board_media_dispatch(uint32_t request) {
+    switch (request) {
+        case BOARD_MEDIA_REQUEST_AUDIO_IMPORT_TF:
+        case BOARD_MEDIA_REQUEST_AUDIO_IMPORT_USB: {
+            const audio_import_app_media_t *p_media = (BOARD_MEDIA_REQUEST_AUDIO_IMPORT_USB ==
+                                                       request)
+                                                          ? &s_io.usb_import
+                                                          : NULL;
+            if (NULL == pf_save_config) {
+                plat_log_w("AUDIO_IMPORT QSPI not ready");
+                return BOARD_MEDIA_EVENT_IMPORT_FAILED;
+            }
+            return (0U != audio_import_app_request(&s_import_lock, p_media, pf_save_config))
+                       ? BOARD_MEDIA_EVENT_IMPORT_STARTED
+                       : BOARD_MEDIA_EVENT_IMPORT_FAILED;
+        }
+        case BOARD_MEDIA_REQUEST_TF:
+            s_io.tf_upgrade.pf_request();
+            break;
+        case BOARD_MEDIA_REQUEST_USB:
+            s_io.usb_upgrade.pf_request();
+            break;
+        default:
+            return BOARD_MEDIA_EVENT_START_FAILED;
+    }
+    return (0U != board_media_upgrade_active()) ? BOARD_MEDIA_EVENT_STARTED
+                                                : BOARD_MEDIA_EVENT_START_FAILED;
+}
+
+static void board_media_task(void *p_context) {
+    (void)p_context;
+    for (;;) {
+        s_io.pf_usb_host_poll();
+        const uint8_t was_active = board_media_upgrade_active();
+        s_io.usb_upgrade.pf_poll();
+        s_io.tf_upgrade.pf_poll();
+        const uint8_t active = board_media_upgrade_active();
+
+        const uint8_t import_was_active = audio_import_app_is_active();
+        audio_import_app_poll();
+        const uint8_t import_active = audio_import_app_is_active();
+        if (0U != import_was_active && 0U == import_active) {
+            s_io.pf_post_events(board_media_import_result_events());
+        }
+        /* Successful upgrade resets the MCU. Returning idle means failure. */
+        if (0U != was_active && 0U == active) {
+            s_io.pf_post_events(BOARD_MEDIA_EVENT_RUN_FAILED);
+        }
+
+        uint32_t         request    = 0U;
+        const TickType_t wait_ticks = pdMS_TO_TICKS(
+            (0U != active || 0U != import_active) ? BOARD_MEDIA_ACTIVE_MS : BOARD_MEDIA_IDLE_MS);
+        if (pdTRUE == xTaskNotifyWait(0U, UINT32_MAX, &request, wait_ticks)) {
+            s_io.pf_post_events(board_media_dispatch(request));
+        }
+    }
+}
+
+static uint8_t board_media_submit(board_media_request_t request) {
+    /* The menu lets only one request through until the worker reports its result. */
+    return NULL != p_media_task &&
+           pdPASS == xTaskNotify(p_media_task, (uint32_t)request, eSetValueWithoutOverwrite);
+}
+
+static uint8_t board_media_port_valid(const board_media_upgrade_port_t *p_port) {
+    return NULL != p_port->pf_request && NULL != p_port->pf_poll && NULL != p_port->pf_is_active;
+}
+
 static void board_media_reboot_set(board_media_reboot_t state) {
     taskENTER_CRITICAL();
     s_reboot = state;
@@ -325,6 +433,31 @@ static void board_media_menu_timeout(board_media_menu_t *p_menu, uint32_t now_ms
 }
 
 /* exported functions ---------------------------------------------------------------------------*/
+uint8_t board_media_app_start(const board_media_io_t        *p_io,
+                              const audio_import_app_lock_t *p_import_lock,
+                              audio_import_save_config_t     pf_config_save) {
+    if (NULL == p_io || NULL != p_media_task || NULL == p_io->pf_usb_host_poll ||
+        NULL == p_io->pf_post_events || 0U == board_media_port_valid(&p_io->tf_upgrade) ||
+        0U == board_media_port_valid(&p_io->usb_upgrade)) {
+        return 0U;
+    }
+    if (NULL != p_import_lock &&
+        (NULL == p_import_lock->pf_try_lock || NULL == p_import_lock->pf_unlock ||
+         NULL == pf_config_save || NULL == p_io->usb_import.p_name ||
+         NULL == p_io->usb_import.pf_acquire || NULL == p_io->usb_import.pf_present ||
+         NULL == p_io->usb_import.pf_release)) {
+        return 0U;
+    }
+    s_io = *p_io;
+    if (NULL != p_import_lock) {
+        s_import_lock = *p_import_lock;
+    }
+    pf_save_config = (NULL != p_import_lock) ? pf_config_save : NULL;
+    p_media_task = xTaskCreateStatic(board_media_task, "firmware_upgrade", BOARD_MEDIA_STACK_WORDS,
+                                     NULL, tskIDLE_PRIORITY, s_task_stack, &s_task_tcb);
+    return NULL != p_media_task;
+}
+
 void board_media_app_poll(uint32_t events, uint32_t now_ms) {
     board_media_menu_t *const p_menu = &s_menu;
     if (0U != events) {
@@ -363,12 +496,8 @@ void board_media_app_poll(uint32_t events, uint32_t now_ms) {
 }
 
 /* Return nonzero when the upgrade menu owns the key event. */
-uint8_t board_media_app_handle_key(uint8_t              button_index,
-                                   button_event_t       event,
-                                   uint32_t             now_ms,
-                                   board_media_submit_t pf_submit) {
-    if ((BOARD_MEDIA_SW3_INDEX != button_index && BOARD_MEDIA_SW4_INDEX != button_index) ||
-        NULL == pf_submit) {
+uint8_t board_media_app_handle_key(uint8_t button_index, button_event_t event, uint32_t now_ms) {
+    if (BOARD_MEDIA_SW3_INDEX != button_index && BOARD_MEDIA_SW4_INDEX != button_index) {
         return 0U;
     }
     board_media_menu_t *const  p_menu = &s_menu;
@@ -426,7 +555,7 @@ uint8_t board_media_app_handle_key(uint8_t              button_index,
                                                          : BOARD_MEDIA_REQUEST_AUDIO_IMPORT_TF)
                                                   : ((0U != sw4) ? BOARD_MEDIA_REQUEST_USB
                                                                  : BOARD_MEDIA_REQUEST_TF);
-        if (0U != pf_submit(request)) {
+        if (0U != board_media_submit(request)) {
             p_menu->request_pending = 1U;
         } else if (0U != p_menu->select_import) {
             p_menu->since_ms = now_ms;

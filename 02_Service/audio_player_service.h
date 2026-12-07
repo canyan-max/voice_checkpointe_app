@@ -44,6 +44,8 @@ typedef struct AUDIO_PLAYER_VOICE_SESSION_T {
     uint8_t                        remaining;
     uint8_t                        waiting_next;
     uint8_t                        round_confirmed;
+    uint8_t                        require_busy_cycle;
+    uint8_t                        busy_seen;
 } audio_player_voice_session_t;
 
 typedef struct AUDIO_PLAYER_SERVICE_T {
@@ -54,6 +56,7 @@ typedef struct AUDIO_PLAYER_SERVICE_T {
     uint8_t  half_has_audio[2];
     uint8_t voice_ready;
     uint8_t voice_probe_sent;
+    uint8_t voice_handoff_pending;
     audio_player_voice_session_t voice;
     uint16_t dma_samples[AUDIO_PLAYER_DMA_SAMPLE_COUNT];
 } audio_player_service_t;
@@ -78,6 +81,10 @@ platform_err_t audio_player_service_unmute(
  * A nonzero probe_timeout_ms permits one status request on this call. */
 platform_err_t audio_player_service_voice_ready_poll(audio_player_service_t *p_service,
                                                      uint32_t probe_timeout_ms);
+
+/* After stopping TTS, require both the UART idle reply and the BUSY pin to clear. */
+platform_err_t audio_player_service_voice_handoff_poll(audio_player_service_t *p_service,
+                                                       uint32_t                probe_timeout_ms);
 
 /* Text remains owned by the caller until the whole request ends. */
 platform_err_t audio_player_service_voice_synthesis_start(

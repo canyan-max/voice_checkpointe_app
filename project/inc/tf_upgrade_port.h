@@ -26,7 +26,7 @@ extern "C" {
 
 /* function  ------------------------------------------------------------------------------------*/
 
-/* All three calls belong to the startup task. */
+/* All three calls belong to the board media task. */
 void    tf_upgrade_port_request(void);
 void    tf_upgrade_port_poll(void);
 uint8_t tf_upgrade_port_is_active(void);

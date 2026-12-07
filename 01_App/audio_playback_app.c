@@ -31,6 +31,7 @@
 #define AUDIO_APP_PCM_BLOCK_COUNT             (4U)
 #define AUDIO_APP_START_PREBUFFER_BLOCKS      (AUDIO_APP_PCM_BLOCK_COUNT)
 #define AUDIO_APP_PLAYER_COMMAND_COUNT        (4U)
+#define AUDIO_APP_VOICE_SLOT_COUNT            (2U)
 #define AUDIO_APP_DECODE_COMMAND_COUNT        (1U)
 #define AUDIO_APP_PLAYER_STACK_WORDS          (512U)
 #define AUDIO_APP_DECODER_STACK_WORDS         (6144U)
@@ -80,7 +81,16 @@ typedef struct AUDIO_APP_PLAYER_COMMAND_T
     uint8_t                         emergency_active;
     uint32_t                        sd_generation;
     uint32_t                        track_id;
+    audio_playback_origin_t         origin;
+    uint8_t                         voice_slot;
 } audio_app_player_command_t;
+
+typedef struct AUDIO_APP_VOICE_SLOT_T {
+    uint8_t                         text[AUDIO_PLAYBACK_APP_VOICE_TEXT_MAX_BYTES];
+    uint8_t                         caption[AUDIO_PLAYBACK_APP_CAPTION_MAX_BYTES];
+    audio_playback_voice_complete_t pf_complete;
+    uint8_t                         reserved;
+} audio_app_voice_slot_t;
 
 typedef struct AUDIO_APP_DECODE_COMMAND_T
 {
@@ -90,12 +100,16 @@ typedef struct AUDIO_APP_DECODE_COMMAND_T
     uint32_t            track_id;
 } audio_app_decode_command_t;
 
-typedef struct AUDIO_APP_PLAYER_RUNTIME_T
-{
-    uint32_t session_id;
-    uint8_t  decoder_eof;
-    uint8_t  sd_active;
-    uint32_t sd_generation;
+typedef struct AUDIO_APP_PLAYER_RUNTIME_T {
+    uint32_t                   session_id;
+    uint8_t                    decoder_eof;
+    uint8_t                    sd_active;
+    uint32_t                   sd_generation;
+    audio_playback_origin_t    active_origin;
+    audio_app_player_command_t replacement;
+    uint8_t                    replacement_pending;
+    uint8_t                    emergency_active;
+    uint8_t                    voice_idle_unconfirmed;
 } audio_app_player_runtime_t;
 
 typedef struct AUDIO_APP_FATFS_SOURCE_T
@@ -141,11 +155,15 @@ static SemaphoreHandle_t p_audio_app_voice_tx_done;
 static TaskHandle_t  audio_app_player_task_handle;
 static TaskHandle_t  audio_app_decoder_task_handle;
 static volatile uint8_t audio_app_ignore_output_events;
-static volatile uint8_t audio_app_voice_request_pending;
-static audio_playback_voice_complete_t pf_audio_app_voice_complete;
-static uint8_t audio_app_voice_text[AUDIO_PLAYBACK_APP_VOICE_TEXT_MAX_BYTES];
-/* One caption snapshot until the player passes it to the display buffer. */
-static uint8_t g_audio_app_caption[AUDIO_PLAYBACK_APP_CAPTION_MAX_BYTES];
+/* One active TTS snapshot and room for a replacement. The player owns each
+ * queued snapshot until completion or rejection; producers reserve briefly. */
+static audio_app_voice_slot_t  s_voice_slots[AUDIO_APP_VOICE_SLOT_COUNT];
+static audio_app_voice_slot_t *p_active_voice;
+static const uint8_t           s_origin_priority[AUDIO_PLAYBACK_ORIGIN_NUM] = {
+    [AUDIO_PLAYBACK_ORIGIN_COMM] = 3U,
+    [AUDIO_PLAYBACK_ORIGIN_PIR]  = 2U,
+    [AUDIO_PLAYBACK_ORIGIN_RTC]  = 1U,
+};
 
 static StaticQueue_t audio_app_free_queue_control;
 static StaticQueue_t audio_app_ready_queue_control;
@@ -177,7 +195,6 @@ static void audio_app_output_callback(bsp_audio_output_event_t event);
 static platform_err_t audio_app_cs4344_warmup(void);
 static void audio_app_player_task(void *p_parameter);
 static void audio_app_decoder_task(void *p_parameter);
-static void audio_app_voice_request_release(void);
 static void audio_app_voice_request_finish(platform_err_t result);
 static void audio_app_player_commands_process(
     audio_app_player_runtime_t *p_runtime);
@@ -297,21 +314,26 @@ static const audio_data_source_ops_t s_audio_app_storage_ops = {
     .close = audio_app_storage_close,
 };
 
-static void audio_app_voice_request_release(void)
-{
+static void audio_app_voice_slot_release(audio_app_voice_slot_t *p_slot) {
     taskENTER_CRITICAL();
-    pf_audio_app_voice_complete = NULL;
-    audio_app_voice_request_pending = 0U;
+    p_slot->reserved = 0U;
     taskEXIT_CRITICAL();
 }
 
-static void audio_app_voice_request_finish(platform_err_t result) {
-    /* The reservation keeps the callback stable until this request is released. */
-    const audio_playback_voice_complete_t pf_complete = pf_audio_app_voice_complete;
+static void audio_app_voice_slot_finish(audio_app_voice_slot_t *p_slot, platform_err_t result) {
+    const audio_playback_voice_complete_t pf_complete = p_slot->pf_complete;
+    audio_app_voice_slot_release(p_slot);
     if (NULL != pf_complete) {
         pf_complete(result);
     }
-    audio_app_voice_request_release();
+}
+
+static void audio_app_voice_request_finish(platform_err_t result) {
+    audio_app_voice_slot_t *p_slot = p_active_voice;
+    if (NULL != p_slot) {
+        p_active_voice = NULL;
+        audio_app_voice_slot_finish(p_slot, result);
+    }
 }
 
 /* Gate the built-in SD source only; a debounced snapshot is not a hotplug lock. */
@@ -617,14 +639,13 @@ static void audio_app_decoder_stop_request(void)
     taskEXIT_CRITICAL();
 }
 
-static void audio_app_player_stop(uint8_t decoder_stop_required)
-{
-    if(0U != decoder_stop_required)
-    {
+static platform_err_t audio_app_player_stop(uint8_t decoder_stop_required) {
+    if (0U != decoder_stop_required) {
         audio_app_decoder_stop_request();
     }
-    (void)audio_player_service_stop(&audio_app_player_service);
+    const platform_err_t ret = audio_player_service_stop(&audio_app_player_service);
     audio_app_ready_queue_flush();
+    return ret;
 }
 
 static void audio_app_player_start_if_ready(uint8_t decoder_eof)
@@ -807,7 +828,8 @@ static void audio_app_mp3_request_handle(
 }
 
 /* Run in the player task only; COMM and the other tasks keep running. */
-static platform_err_t audio_app_voice_ready_wait(uint32_t started_ms, uint32_t probe_after_ms) {
+static platform_err_t
+audio_app_voice_ready_wait(uint32_t started_ms, uint32_t probe_after_ms, uint8_t handoff) {
     uint32_t last_probe_ms = 0U;
     uint8_t  probe_sent    = 0U;
 
@@ -823,8 +845,12 @@ static platform_err_t audio_app_voice_ready_wait(uint32_t started_ms, uint32_t p
              ((uint32_t)(now_ms - last_probe_ms) >= AUDIO_APP_VOICE_READY_PROBE_INTERVAL_MS))) {
             probe_timeout_ms = AUDIO_APP_VOICE_READY_PROBE_SEND_MS;
         }
-        const platform_err_t ret = audio_player_service_voice_ready_poll(&audio_app_player_service,
-                                                                         probe_timeout_ms);
+        const platform_err_t
+            ret = (0U != handoff)
+                      ? audio_player_service_voice_handoff_poll(&audio_app_player_service,
+                                                                probe_timeout_ms)
+                      : audio_player_service_voice_ready_poll(&audio_app_player_service,
+                                                              probe_timeout_ms);
         if (PLATFORM_ERR_BUSY != ret) {
             return ret;
         }
@@ -845,6 +871,7 @@ static void audio_app_voice_synthesis_request_handle(
     audio_player_service_state_t player_state;
     platform_err_t ret;
 
+    p_active_voice = &s_voice_slots[p_command->voice_slot];
     player_state = audio_player_service_state_get(&audio_app_player_service);
     if(AUDIO_PLAYER_SERVICE_STATE_IDLE != player_state)
     {
@@ -854,18 +881,20 @@ static void audio_app_voice_synthesis_request_handle(
         return;
     }
 
-    ret = audio_app_voice_ready_wait(plat_tick_get_ms(), 0U);
+    ret = audio_app_voice_ready_wait(plat_tick_get_ms(), 0U, 0U);
     if (PLATFORM_ERR_OK != ret) {
         plat_log_w("Voice synthesis request rejected: chip not ready, ret=%d", (int32_t)ret);
         audio_app_voice_request_finish(ret);
         return;
     }
 
-    ret = audio_player_service_voice_synthesis_start(
-        &audio_app_player_service, p_command->voice_encoding,
-        audio_app_voice_text, p_command->voice_text_size,
-        p_command->voice_repeat_count, plat_tick_get_ms(),
-        AUDIO_APP_VOICE_SYNTHESIS_SEND_TIMEOUT_MS);
+    ret = audio_player_service_voice_synthesis_start(&audio_app_player_service,
+                                                     p_command->voice_encoding,
+                                                     p_active_voice->text,
+                                                     p_command->voice_text_size,
+                                                     p_command->voice_repeat_count,
+                                                     plat_tick_get_ms(),
+                                                     AUDIO_APP_VOICE_SYNTHESIS_SEND_TIMEOUT_MS);
     if (PLATFORM_ERR_OK == ret) {
         platform_err_t presentation_ret;
 
@@ -874,13 +903,13 @@ static void audio_app_voice_synthesis_request_handle(
                                       ? 1U
                                       : p_command->voice_repeat_count));
         if (0U == p_command->caption_size) {
-            presentation_ret = voice_presentation_app_start(
-                audio_app_voice_text, p_command->voice_text_size,
-                p_command->caption_cycles);
+            presentation_ret = voice_presentation_app_start(p_active_voice->text,
+                                                            p_command->voice_text_size,
+                                                            p_command->caption_cycles);
         } else {
-            presentation_ret = voice_presentation_app_start(
-                g_audio_app_caption, p_command->caption_size,
-                p_command->caption_cycles);
+            presentation_ret = voice_presentation_app_start(p_active_voice->caption,
+                                                            p_command->caption_size,
+                                                            p_command->caption_cycles);
         }
         if(PLATFORM_ERR_OK != presentation_ret)
         {
@@ -921,8 +950,7 @@ static void audio_app_voice_presentation_abort(void)
     }
 }
 
-static void audio_app_stop_handle(void)
-{
+static platform_err_t audio_app_stop_handle(audio_app_player_runtime_t *p_runtime) {
     audio_player_service_state_t player_state;
     uint8_t decoder_stop_required;
 
@@ -930,13 +958,15 @@ static void audio_app_stop_handle(void)
     decoder_stop_required = (uint8_t)(
         (AUDIO_PLAYER_SERVICE_STATE_PREPARING == player_state) ||
         (AUDIO_PLAYER_SERVICE_STATE_PLAYING_CS4344 == player_state));
-    audio_app_player_stop(decoder_stop_required);
+    const platform_err_t ret = audio_app_player_stop(decoder_stop_required);
     audio_app_voice_presentation_abort();
     if(AUDIO_PLAYER_SERVICE_STATE_PLAYING_VOICE_SYNTHESIS == player_state)
     {
+        p_runtime->voice_idle_unconfirmed = 1U;
         audio_app_voice_request_finish(PLATFORM_ERR_BUSY);
     }
-    plat_log_i("Audio playback stopped");
+    plat_log_i("Audio stop ret=%d", (int32_t)ret);
+    return ret;
 }
 
 static void audio_app_emergency_handle(uint8_t emergency_active)
@@ -967,6 +997,97 @@ static void audio_app_emergency_handle(uint8_t emergency_active)
                (int32_t)ret);
 }
 
+static void audio_app_play_reject(const audio_app_player_command_t *p_command,
+                                  platform_err_t                    result) {
+    if (AUDIO_APP_PLAYER_COMMAND_PLAY_VOICE_SYNTHESIS == p_command->type) {
+        audio_app_voice_slot_finish(&s_voice_slots[p_command->voice_slot], result);
+    }
+    plat_log_w("Audio request rejected: origin=%u ret=%d", (unsigned int)p_command->origin,
+               (int32_t)result);
+}
+
+static void audio_app_replacement_cancel(audio_app_player_runtime_t *p_runtime) {
+    if (0U != p_runtime->replacement_pending) {
+        p_runtime->replacement_pending = 0U;
+        audio_app_play_reject(&p_runtime->replacement, PLATFORM_ERR_BUSY);
+    }
+}
+
+static void audio_app_play_start(const audio_app_player_command_t *p_command,
+                                 audio_app_player_runtime_t       *p_runtime) {
+    if (0U != p_runtime->voice_idle_unconfirmed) {
+        /* Analog TTS and MP3 share the amplifier. Verify TTS is idle before
+         * allowing the next request to unmute, even if it plays MP3. */
+        const uint32_t       started_ms = plat_tick_get_ms();
+        const platform_err_t ret        = audio_app_voice_ready_wait(started_ms, 0U, 1U);
+        if (PLATFORM_ERR_OK != ret) {
+            plat_log_w("Audio TTS handoff not ready: origin=%u ret=%d elapsed=%lu ms",
+                       (unsigned int)p_command->origin, (int32_t)ret,
+                       (unsigned long)(plat_tick_get_ms() - started_ms));
+            audio_app_play_reject(p_command, ret);
+            return;
+        }
+        p_runtime->voice_idle_unconfirmed = 0U;
+    }
+    p_runtime->active_origin = p_command->origin;
+    if (AUDIO_APP_PLAYER_COMMAND_PLAY_MP3 == p_command->type) {
+        audio_app_mp3_request_handle(p_command, p_runtime);
+    } else {
+        audio_app_voice_synthesis_request_handle(p_command);
+    }
+}
+
+static void audio_app_play_handle(const audio_app_player_command_t *p_command,
+                                  audio_app_player_runtime_t       *p_runtime) {
+    const audio_player_service_state_t state = audio_player_service_state_get(
+        &audio_app_player_service);
+    if (0U != p_runtime->emergency_active || AUDIO_PLAYER_SERVICE_STATE_EMERGENCY == state ||
+        AUDIO_PLAYER_SERVICE_STATE_ERROR == state) {
+        audio_app_play_reject(p_command, PLATFORM_ERR_BUSY);
+        return;
+    }
+    if (0U == p_runtime->replacement_pending && AUDIO_PLAYER_SERVICE_STATE_IDLE == state) {
+        audio_app_play_start(p_command, p_runtime);
+        return;
+    }
+
+    const audio_playback_origin_t owner = (0U != p_runtime->replacement_pending)
+                                              ? p_runtime->replacement.origin
+                                              : p_runtime->active_origin;
+    /* Leave local menu prompts and board tests on the legacy busy policy. */
+    if (AUDIO_PLAYBACK_ORIGIN_LOCAL == owner ||
+        s_origin_priority[p_command->origin] <= s_origin_priority[owner]) {
+        audio_app_play_reject(p_command, PLATFORM_ERR_BUSY);
+        return;
+    }
+
+    if (0U != p_runtime->replacement_pending) {
+        audio_app_replacement_cancel(p_runtime);
+    } else {
+        const platform_err_t ret = audio_app_stop_handle(p_runtime);
+        if (PLATFORM_ERR_OK != ret) {
+            audio_app_play_reject(p_command, ret);
+            return;
+        }
+    }
+    p_runtime->replacement         = *p_command;
+    p_runtime->replacement_pending = 1U;
+    plat_log_i("Audio replacement accepted: origin=%u previous=%u", (unsigned int)p_command->origin,
+               (unsigned int)owner);
+}
+
+static void audio_app_replacement_process(audio_app_player_runtime_t *p_runtime) {
+    if (0U == p_runtime->replacement_pending) {
+        return;
+    }
+    /* Only this task clears the in-flight flag after the decoder closes its source. */
+    if (0U != audio_app_decoder_inflight) {
+        return;
+    }
+    p_runtime->replacement_pending = 0U;
+    audio_app_play_handle(&p_runtime->replacement, p_runtime);
+}
+
 static void audio_app_player_commands_process(
     audio_app_player_runtime_t *p_runtime)
 {
@@ -979,18 +1100,24 @@ static void audio_app_player_commands_process(
         switch(command.type)
         {
             case AUDIO_APP_PLAYER_COMMAND_PLAY_MP3:
-                audio_app_mp3_request_handle(&command, p_runtime);
-                break;
-
             case AUDIO_APP_PLAYER_COMMAND_PLAY_VOICE_SYNTHESIS:
-                audio_app_voice_synthesis_request_handle(&command);
+                audio_app_play_handle(&command, p_runtime);
                 break;
 
             case AUDIO_APP_PLAYER_COMMAND_STOP:
-                audio_app_stop_handle();
+                if (0U == p_runtime->emergency_active) {
+                    audio_app_replacement_cancel(p_runtime);
+                    (void)audio_app_stop_handle(p_runtime);
+                }
                 break;
 
             case AUDIO_APP_PLAYER_COMMAND_EMERGENCY:
+                if (AUDIO_PLAYER_SERVICE_STATE_PLAYING_VOICE_SYNTHESIS ==
+                    audio_player_service_state_get(&audio_app_player_service)) {
+                    p_runtime->voice_idle_unconfirmed = 1U;
+                }
+                p_runtime->emergency_active = command.emergency_active;
+                audio_app_replacement_cancel(p_runtime);
                 audio_app_emergency_handle(command.emergency_active);
                 break;
 
@@ -1223,7 +1350,8 @@ static void audio_app_player_task(void *p_parameter)
                    (int32_t)ret);
         if (AUDIO_PLAYER_SERVICE_STATE_IDLE ==
             audio_player_service_state_get(&audio_app_player_service)) {
-            ret = audio_app_voice_ready_wait(voice_rx_start_ms, AUDIO_APP_VOICE_STARTUP_PROBE_MS);
+            ret = audio_app_voice_ready_wait(voice_rx_start_ms, AUDIO_APP_VOICE_STARTUP_PROBE_MS,
+                                            0U);
             if (PLATFORM_ERR_OK == ret) {
                 plat_log_i("Voice synthesis ready: startup reply confirmed");
             } else {
@@ -1257,6 +1385,7 @@ static void audio_app_player_task(void *p_parameter)
         {
             audio_app_player_commands_process(&runtime);
         }
+        audio_app_replacement_process(&runtime);
         audio_app_voice_synthesis_process();
         if(0U != voice_presentation_app_is_active())
         {
@@ -1474,7 +1603,12 @@ static platform_err_t audio_app_mp3_enqueue(const audio_app_player_command_t *p_
 }
 
 platform_err_t audio_playback_app_play_stored(uint32_t track_id) {
-    if (0U == track_id) {
+    return audio_playback_app_play_stored_from(track_id, AUDIO_PLAYBACK_ORIGIN_LOCAL);
+}
+
+platform_err_t audio_playback_app_play_stored_from(uint32_t                track_id,
+                                                   audio_playback_origin_t origin) {
+    if (0U == track_id || (uint32_t)origin >= AUDIO_PLAYBACK_ORIGIN_NUM) {
         return PLATFORM_ERR_PARAM;
     }
     if (NULL == p_audio_app_storage_lock) {
@@ -1483,6 +1617,7 @@ platform_err_t audio_playback_app_play_stored(uint32_t track_id) {
     const audio_app_player_command_t command = {
         .type     = AUDIO_APP_PLAYER_COMMAND_PLAY_MP3,
         .track_id = track_id,
+        .origin   = origin,
     };
     return audio_app_mp3_enqueue(&command);
 }
@@ -1535,6 +1670,7 @@ platform_err_t audio_playback_app_voice_request(
     audio_app_player_command_t command;
 
     if ((NULL == p_request) || (NULL == p_request->p_text) ||
+        ((uint32_t)p_request->origin >= AUDIO_PLAYBACK_ORIGIN_NUM) ||
         (0U == p_request->text_size) ||
         (p_request->text_size > AUDIO_PLAYBACK_APP_VOICE_TEXT_MAX_BYTES) ||
         (p_request->caption_size > AUDIO_PLAYBACK_APP_CAPTION_MAX_BYTES) ||
@@ -1547,19 +1683,28 @@ platform_err_t audio_playback_app_voice_request(
         return PLATFORM_ERR_PARAM;
     }
 
+    uint8_t slot = AUDIO_APP_VOICE_SLOT_COUNT;
     taskENTER_CRITICAL();
-    if (0U != audio_app_voice_request_pending) {
-        taskEXIT_CRITICAL();
+    if (AUDIO_PLAYBACK_ORIGIN_LOCAL != p_request->origin ||
+        (0U == s_voice_slots[0U].reserved && 0U == s_voice_slots[1U].reserved)) {
+        for (uint8_t index = 0U; index < AUDIO_APP_VOICE_SLOT_COUNT; ++index) {
+            if (0U == s_voice_slots[index].reserved) {
+                s_voice_slots[index].reserved = 1U;
+                slot                          = index;
+                break;
+            }
+        }
+    }
+    taskEXIT_CRITICAL();
+    if (AUDIO_APP_VOICE_SLOT_COUNT == slot) {
         return PLATFORM_ERR_BUSY;
     }
-    pf_audio_app_voice_complete = p_request->pf_complete;
-    audio_app_voice_request_pending = 1U;
-    taskEXIT_CRITICAL();
 
-    memcpy(audio_app_voice_text, p_request->p_text, p_request->text_size);
+    audio_app_voice_slot_t *p_slot = &s_voice_slots[slot];
+    p_slot->pf_complete            = p_request->pf_complete;
+    memcpy(p_slot->text, p_request->p_text, p_request->text_size);
     if (0U != p_request->caption_size) {
-        memcpy(g_audio_app_caption, p_request->p_caption_gbk,
-               p_request->caption_size);
+        memcpy(p_slot->caption, p_request->p_caption_gbk, p_request->caption_size);
     }
     memset(&command, 0, sizeof(command));
     command.type               = AUDIO_APP_PLAYER_COMMAND_PLAY_VOICE_SYNTHESIS;
@@ -1568,8 +1713,10 @@ platform_err_t audio_playback_app_voice_request(
     command.caption_size       = p_request->caption_size;
     command.caption_cycles     = p_request->caption_cycles;
     command.voice_repeat_count = p_request->repeat_count;
+    command.origin             = p_request->origin;
+    command.voice_slot         = slot;
     if (pdPASS != xQueueSend(audio_app_player_command_queue, &command, 0U)) {
-        audio_app_voice_request_release();
+        audio_app_voice_slot_release(p_slot);
         return PLATFORM_ERR_BUSY;
     }
     (void)xTaskNotify(audio_app_player_task_handle,

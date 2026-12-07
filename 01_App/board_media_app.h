@@ -14,6 +14,7 @@
 /* includes -------------------------------------------------------------------------------------*/
 #include <stdint.h>
 #include <stddef.h>
+#include "audio_import_app.h"
 #include "button.h"
 
 #ifdef __cplusplus
@@ -35,27 +36,35 @@ extern "C" {
 #define BOARD_MEDIA_EVENT_MP3_FAILED    (1UL << 9U)
 
 /* typedef --------------------------------------------------------------------------------------*/
-typedef enum BOARD_MEDIA_REQUEST_T {
-    BOARD_MEDIA_REQUEST_TF = 1U,
-    BOARD_MEDIA_REQUEST_USB,
-    BOARD_MEDIA_REQUEST_AUDIO_IMPORT_TF,
-    BOARD_MEDIA_REQUEST_AUDIO_IMPORT_USB,
-} board_media_request_t;
+typedef struct BOARD_MEDIA_UPGRADE_PORT_T {
+    void (*pf_request)(void);
+    void (*pf_poll)(void);
+    uint8_t (*pf_is_active)(void);
+} board_media_upgrade_port_t;
 
-/* Return nonzero only when the media worker accepted the request. */
-typedef uint8_t (*board_media_submit_t)(board_media_request_t request);
+typedef struct BOARD_MEDIA_IO_T {
+    void (*pf_usb_host_poll)(void);
+    board_media_upgrade_port_t tf_upgrade;
+    board_media_upgrade_port_t usb_upgrade;
+    audio_import_app_media_t   usb_import;
+    void (*pf_post_events)(uint32_t events);
+} board_media_io_t;
 
 /* variables ------------------------------------------------------------------------------------*/
 
 /* function  ------------------------------------------------------------------------------------*/
-/* Both functions run only in the board key task. Pass zero events when the worker is idle. */
+/* Call once at startup. The descriptors are copied; usb_import.p_name must
+ * remain valid for the life of the task. NULL import lock disables import.
+ * pf_post_events runs in the media task and must return without blocking. */
+uint8_t board_media_app_start(const board_media_io_t        *p_io,
+                              const audio_import_app_lock_t *p_import_lock,
+                              audio_import_save_config_t     pf_config_save);
+
+/* Both functions run only in the board poll task. Pass zero without new results. */
 void board_media_app_poll(uint32_t events, uint32_t now_ms);
 
 /* Returns nonzero when the menu consumes the event. */
-uint8_t board_media_app_handle_key(uint8_t              button_index,
-                                   button_event_t       event,
-                                   uint32_t             now_ms,
-                                   board_media_submit_t pf_submit);
+uint8_t board_media_app_handle_key(uint8_t button_index, button_event_t event, uint32_t now_ms);
 
 #ifdef __cplusplus
 }

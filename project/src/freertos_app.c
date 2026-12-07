@@ -17,10 +17,11 @@
 #include "plat_sys.h"
 #include "board_resources.h"
 #include "board_media_app.h"
+#include "board_poll_app.h"
+#include "tf_upgrade_port.h"
+#include "usb_upgrade_port.h"
 #include "audio_import_app.h"
 #include "audio_playback_app.h"
-#include "audio_volume_service.h"
-#include "button.h"
 #include "voice_presentation_app.h"
 #include "remote_modem_app.h"
 #include "sd_card_presence_app.h"
@@ -31,8 +32,6 @@
 #include "proto_checkpoint.h"
 #include "semphr.h"
 #include "firmware_upgrade_app.h"
-#include "usb_upgrade_port.h"
-#include "tf_upgrade_port.h"
 /* add user code end private includes */
 
 /* private typedef -----------------------------------------------------------*/
@@ -41,19 +40,7 @@
 
 /* private define ------------------------------------------------------------*/
 /* add user code begin private define */
-#define START_TEST_KEY_POLL_MS             10U
-#define START_TEST_KEY_DEBOUNCE_MS         30U
-#define START_TEST_KEY_LONG_PRESS_MS     1000U
-#define START_TEST_KEY_DOUBLE_CLICK_MS    300U
-#define START_TEST_BUTTON_COUNT             (2U)
-#define START_TEST_FIRST_SW                 (3U)
-#define START_TEST_FIRST_KEY                (2U)
-#define START_TEST_VOLUME_STEP              5U
-#define START_TEST_I2C_TIMEOUT_MS          100U
 #define START_TEST_4G_ENABLED               (0U)
-#define BOARD_UPGRADE_TASK_STACK_WORDS (1536U)
-#define BOARD_UPGRADE_TASK_IDLE_MS (10U)
-#define BOARD_UPGRADE_TASK_ACTIVE_MS (1U)
 #define CHECKPOINT_FLASH_TIMEOUT_MS         (100U)
 #define CHECKPOINT_SAVE_QUIET_MS            (250U)
 #define CHECKPOINT_SAVE_RETRY_MS           (1000U)
@@ -80,10 +67,6 @@ static uint8_t s_checkpoint_imported;
 static uint32_t s_checkpoint_save_since_ms;
 static uint32_t s_checkpoint_save_wait_ms;
 
-static StackType_t s_upgrade_task_stack[BOARD_UPGRADE_TASK_STACK_WORDS];
-static StaticTask_t s_upgrade_task_tcb;
-static TaskHandle_t s_upgrade_task;
-
 /* add user code end private variables */
 
 /* private function prototypes --------------------------------------------*/
@@ -93,10 +76,6 @@ static TaskHandle_t s_upgrade_task;
 
 /* private user code ---------------------------------------------------------*/
 /* add user code begin 0 */
-
-static uint8_t board_upgrade_is_active(void) {
-    return (0U != usb_upgrade_port_is_active() || 0U != tf_upgrade_port_is_active());
-}
 
 static uint8_t checkpoint_qspi_try_lock(void);
 static void checkpoint_qspi_unlock(void);
@@ -112,88 +91,6 @@ static uint8_t checkpoint_import_save(const uint8_t *p_data, uint32_t size) {
     s_checkpoint_imported = 1U;
     plat_log_i("CONFIG_IMPORT saved: reboot to apply");
     return 1U;
-}
-
-/* One worker owns USB Host polling, both upgrade ports and the media import. */
-static void board_upgrade_task(void *p_context) {
-    const TaskHandle_t key_task = p_context;
-    const audio_import_app_lock_t import_lock = {
-        .pf_try_lock = checkpoint_qspi_try_lock,
-        .pf_unlock   = checkpoint_qspi_unlock,
-    };
-    static const audio_import_app_media_t s_usb_media = {
-        .p_name     = "USB",
-        .volume     = 1U,
-        .pf_acquire = usb_upgrade_port_media_acquire,
-        .pf_present = usb_upgrade_port_media_present,
-        .pf_release = usb_upgrade_port_media_release,
-    };
-
-    for (;;) {
-        wk_usb_app_task();
-        const uint8_t was_active = board_upgrade_is_active();
-        usb_upgrade_port_poll();
-        tf_upgrade_port_poll();
-        const uint8_t active = board_upgrade_is_active();
-        const uint8_t import_was_active = audio_import_app_is_active();
-        audio_import_app_poll();
-        const uint8_t import_active = audio_import_app_is_active();
-        if (0U != import_was_active && 0U == import_active) {
-            const audio_import_batch_result_t batch = audio_import_app_result();
-            uint32_t result = BOARD_MEDIA_EVENT_IMPORT_DONE;
-            if (AUDIO_IMPORT_RESULT_OK == batch.config) {
-                result |= BOARD_MEDIA_EVENT_CONFIG_OK;
-            } else if (AUDIO_IMPORT_RESULT_FAILED == batch.config) {
-                result |= BOARD_MEDIA_EVENT_CONFIG_FAILED;
-            }
-            if (AUDIO_IMPORT_RESULT_OK == batch.mp3) {
-                result |= BOARD_MEDIA_EVENT_MP3_OK;
-            } else if (AUDIO_IMPORT_RESULT_FAILED == batch.mp3) {
-                result |= BOARD_MEDIA_EVENT_MP3_FAILED;
-            }
-            (void)xTaskNotify(key_task, result, eSetBits);
-        }
-
-        /* Success resets the MCU from the port. Returning idle means failure. */
-        if (0U != was_active && 0U == active) {
-            (void)xTaskNotify(key_task, BOARD_MEDIA_EVENT_RUN_FAILED, eSetBits);
-        }
-
-        uint32_t request = 0U;
-        const TickType_t wait_ticks = pdMS_TO_TICKS(
-            (0U != active || 0U != import_active) ? BOARD_UPGRADE_TASK_ACTIVE_MS :
-                                                   BOARD_UPGRADE_TASK_IDLE_MS);
-        if (pdTRUE != xTaskNotifyWait(0U, UINT32_MAX, &request, wait_ticks)) {
-            continue;
-        }
-
-        if (BOARD_MEDIA_REQUEST_AUDIO_IMPORT_TF == request ||
-            BOARD_MEDIA_REQUEST_AUDIO_IMPORT_USB == request) {
-            const audio_import_app_media_t *p_media =
-                (BOARD_MEDIA_REQUEST_AUDIO_IMPORT_USB == request) ? &s_usb_media : NULL;
-            uint32_t result = BOARD_MEDIA_EVENT_IMPORT_FAILED;
-            if (0U == s_checkpoint_storage_ready || NULL == p_qspi_lock) {
-                plat_log_w("AUDIO_IMPORT QSPI not ready");
-            } else if (0U != audio_import_app_request(&import_lock, p_media, checkpoint_import_save)) {
-                result = BOARD_MEDIA_EVENT_IMPORT_STARTED;
-            }
-            (void)xTaskNotify(key_task, result, eSetBits);
-            continue;
-        }
-        if (BOARD_MEDIA_REQUEST_TF == request) {
-            tf_upgrade_port_request();
-        } else if (BOARD_MEDIA_REQUEST_USB == request) {
-            usb_upgrade_port_request();
-        }
-        const uint32_t result = (0U != board_upgrade_is_active()) ?
-                                    BOARD_MEDIA_EVENT_STARTED : BOARD_MEDIA_EVENT_START_FAILED;
-        (void)xTaskNotify(key_task, result, eSetBits);
-    }
-}
-
-static uint8_t board_media_submit(board_media_request_t request) {
-    return (NULL != s_upgrade_task &&
-            pdPASS == xTaskNotify(s_upgrade_task, (uint32_t)request, eSetValueWithoutOverwrite));
 }
 
 static void checkpoint_storage_init(void)
@@ -325,9 +222,10 @@ static platform_err_t checkpoint_comm_display_repeat_set(void *p_context,
       checkpoint_config_display_repeat_set(p_context, repeat_count));
 }
 
-static platform_err_t checkpoint_comm_play(void *p_context, uint8_t item_number)
+static platform_err_t checkpoint_play_item(const checkpoint_config_t *p_config,
+                                           uint8_t item_number,
+                                           audio_playback_origin_t origin)
 {
-  const checkpoint_config_t *p_config = p_context;
   const checkpoint_item_config_t *p_item =
       checkpoint_config_item_get(p_config, item_number);
 
@@ -344,9 +242,15 @@ static platform_err_t checkpoint_comm_play(void *p_context, uint8_t item_number)
     .repeat_count = p_config->voice_repeat,
     .p_caption_gbk = p_item->display_text,
     .caption_size = p_item->display_text_size,
-    .caption_cycles = (0U == p_config->display_repeat) ? 1U : p_config->display_repeat
+    .caption_cycles = (0U == p_config->display_repeat) ? 1U : p_config->display_repeat,
+    .origin = origin
   };
   return audio_playback_app_voice_request(&request);
+}
+
+static platform_err_t checkpoint_comm_play(void *p_context, uint8_t item_number)
+{
+  return checkpoint_play_item(p_context, item_number, AUDIO_PLAYBACK_ORIGIN_COMM);
 }
 
 static platform_err_t checkpoint_comm_stop(void *p_context)
@@ -426,7 +330,8 @@ static void checkpoint_comm_pir_poll(void *p_context)
     s_pir_last_accepted_ms = now_ms;
     s_pir_edge_accepted = 1U;
     const uint8_t item_number = p_config->pir_item_number;
-    const platform_err_t ret = checkpoint_comm_play(p_context, item_number);
+    const platform_err_t ret = checkpoint_play_item(p_config, item_number,
+                                                    AUDIO_PLAYBACK_ORIGIN_PIR);
     if(PLATFORM_ERR_OK == ret)
     {
       plat_log_i("PIR falling edge, voice enqueued: item=%u stack_free=%lu words",
@@ -632,39 +537,11 @@ void start_or_test_f(void *pvParameters)
 {
   /* add user code begin start_or_test_f 0 */
   (void)pvParameters;
-  platform_err_t log_ret;
-  platform_err_t app_ret;
-  platform_err_t gpio_ret;
-  platform_err_t presentation_ret;
-  platform_err_t volume_ret;
-  button_status_t button_ret;
-  button_event_t button_event;
-  plat_gpio_state_t key_sample;
-  uint32_t now_ms;
-  uint8_t  button_index;
-  uint8_t  volume_ready = 0U;
-  uint8_t  volume_level = AUDIO_VOLUME_SERVICE_LEVEL_DEFAULT;
-  audio_volume_service_t volume_service;
-  button_t buttons[START_TEST_BUTTON_COUNT];
-  uint8_t button_ready[START_TEST_BUTTON_COUNT] = {0U};
-  uint8_t gpio_error_logged[START_TEST_BUTTON_COUNT] = {0U};
-  static const plat_gpio_id_t button_gpio[START_TEST_BUTTON_COUNT] =
-  {
-    BOARD_GPIO_KEY2,
-    BOARD_GPIO_KEY3
-  };
-  static const button_timing_t button_timing =
-  {
-    START_TEST_KEY_DEBOUNCE_MS,
-    START_TEST_KEY_LONG_PRESS_MS,
-    START_TEST_KEY_DOUBLE_CLICK_MS
-  };
-
 
   /* add user code end start_or_test_f 0 */
 
   /* add user code begin start_or_test_f 2 */
-  log_ret = plat_log_init();
+  const platform_err_t log_ret = plat_log_init();
   plat_log_e("NEWAPP");
 //  plat_log_e("OLDAPP");
   gpio_irq_test_init();
@@ -690,27 +567,17 @@ void start_or_test_f(void *pvParameters)
   plat_log_i("TF_CD_TEST app init ret=%d, debounce=50 ms",
              (int)sd_card_presence_app_init());
   sd_card_presence_app_poll();
-  plat_log_i("Board keys: SW3/SW4 click=volume, hold SW3=media import selection, hold SW4=OTA selection");
-  plat_log_i("Board keys: double-click SW3=QSPI MP3 id 1, SW4=id 2");
   plat_log_i("Audio MP3 application start, log_init=%d", (int32_t)log_ret);
-  volume_ret = audio_volume_service_init(&volume_service,
-                                         START_TEST_I2C_TIMEOUT_MS);
-  if(PLATFORM_ERR_OK == volume_ret)
-  {
-    volume_ret = audio_volume_service_level_get(&volume_service,
-                                                &volume_level);
-  }
-  if(PLATFORM_ERR_OK == volume_ret)
-  {
-    volume_ready = 1U;
-  }
-  plat_log_i("Audio volume service init ret=%d, volume=%u%%",
-             (int32_t)volume_ret,
-             (unsigned int)volume_level);
-  presentation_ret = voice_presentation_app_init();
+  board_poll_app_prepare();
+  const platform_err_t presentation_ret = voice_presentation_app_init();
   plat_log_i("Voice presentation app init=%d, idle display/LEDs=off",
              (int32_t)presentation_ret);
-  app_ret = audio_playback_app_init((0U != s_checkpoint_storage_ready) ? p_qspi_lock : NULL);
+  const platform_err_t app_ret =
+      audio_playback_app_init((0U != s_checkpoint_storage_ready) ? p_qspi_lock : NULL);
+  if (PLATFORM_ERR_OK != app_ret)
+  {
+    plat_log_e("Audio player startup failed: ret=%d", (int)app_ret);
+  }
   {
     const comm_app_io_t comm_io =
     {
@@ -747,41 +614,45 @@ void start_or_test_f(void *pvParameters)
                (int32_t)remote_modem_app_init(&modem_io));
   }
 #endif
-//  plat_log_i("Audio app init=%d, SW3=volume-5, SW4=volume+5", (int32_t)app_ret);
-
-  now_ms = plat_tick_get_ms();
-  for(button_index = 0U;
-      button_index < START_TEST_BUTTON_COUNT;
-      button_index++)
   {
-    gpio_ret = plat_gpio_read(button_gpio[button_index], &key_sample);
-    if(PLATFORM_ERR_OK == gpio_ret)
+    const board_media_io_t media_io =
     {
-      button_ret = button_init(&buttons[button_index],
-                               &button_timing,
-                               (uint8_t)(PLAT_GPIO_RESET == key_sample),
-                               now_ms);
-      if(BUTTON_STATUS_OK == button_ret)
+      .pf_usb_host_poll = wk_usb_app_task,
+      .tf_upgrade = {tf_upgrade_port_request, tf_upgrade_port_poll, tf_upgrade_port_is_active},
+      .usb_upgrade = {usb_upgrade_port_request, usb_upgrade_port_poll, usb_upgrade_port_is_active},
+      .usb_import =
       {
-        button_ready[button_index] = 1U;
-      }
-    }
-
-    if(0U == button_ready[button_index])
+        .p_name = "USB",
+        .volume = 1U,
+        .pf_acquire = usb_upgrade_port_media_acquire,
+        .pf_present = usb_upgrade_port_media_present,
+        .pf_release = usb_upgrade_port_media_release
+      },
+      .pf_post_events = board_poll_app_post_media_events
+    };
+    const audio_import_app_lock_t import_lock =
     {
-      plat_log_e("SW%d (KEY%d) init failed",
-                 (int32_t)(button_index + START_TEST_FIRST_SW),
-                 (int32_t)(button_index + START_TEST_FIRST_KEY));
+      .pf_try_lock = checkpoint_qspi_try_lock,
+      .pf_unlock = checkpoint_qspi_unlock
+    };
+    const uint8_t import_ready = (0U != s_checkpoint_storage_ready && NULL != p_qspi_lock);
+    if (0U == board_media_app_start(&media_io,
+                                    (0U != import_ready) ? &import_lock : NULL,
+                                    checkpoint_import_save))
+    {
+      plat_log_e("Board media task unavailable");
     }
   }
-  /* Start after the shared flash lock, card detection and audio are ready. */
-  s_upgrade_task = xTaskCreateStatic(board_upgrade_task, "firmware_upgrade",
-                                     BOARD_UPGRADE_TASK_STACK_WORDS, xTaskGetCurrentTaskHandle(),
-                                     tskIDLE_PRIORITY, s_upgrade_task_stack, &s_upgrade_task_tcb);
-  if (NULL == s_upgrade_task)
+  /* Key input can submit media requests once the media App has been started. */
+  if (0U == board_poll_app_start(gpio_irq_test_poll))
   {
-    plat_log_e("OTA task unavailable");
+    plat_log_e("Board poll task unavailable");
   }
+
+  plat_log_i("Startup complete: stack_free=%lu words",
+             (unsigned long)uxTaskGetStackHighWaterMark(NULL));
+  start_test_tasks_handle = NULL;
+  vTaskDelete(NULL);
 
   /* add user code end start_or_test_f 2 */
 
@@ -789,124 +660,6 @@ void start_or_test_f(void *pvParameters)
   while(1)
   {
   /* add user code begin start_or_test_f 1 */
-    gpio_irq_test_poll();
-    sd_card_presence_app_poll();
-    now_ms = plat_tick_get_ms();
-    uint32_t media_events = 0U;
-    if (pdTRUE != xTaskNotifyWait(0U, UINT32_MAX, &media_events, 0U))
-    {
-      media_events = 0U;
-    }
-    board_media_app_poll(media_events, now_ms);
-    for(button_index = 0U;
-        button_index < START_TEST_BUTTON_COUNT;
-        button_index++)
-    {
-      if(0U == button_ready[button_index])
-      {
-        continue;
-      }
-
-      gpio_ret = plat_gpio_read(button_gpio[button_index], &key_sample);
-      if(PLATFORM_ERR_OK != gpio_ret)
-      {
-        if(0U == gpio_error_logged[button_index])
-        {
-          plat_log_e("SW%d (KEY%d) read failed, ret=%d",
-                     (int32_t)(button_index + START_TEST_FIRST_SW),
-                     (int32_t)(button_index + START_TEST_FIRST_KEY),
-                     (int32_t)gpio_ret);
-          gpio_error_logged[button_index] = 1U;
-        }
-        continue;
-      }
-      gpio_error_logged[button_index] = 0U;
-
-      button_ret = button_update(&buttons[button_index],
-                                 (uint8_t)(PLAT_GPIO_RESET == key_sample),
-                                 now_ms,
-                                 &button_event);
-      if(BUTTON_STATUS_OK != button_ret)
-      {
-        plat_log_e("SW%d (KEY%d) update failed, ret=%d",
-                   (int32_t)(button_index + START_TEST_FIRST_SW),
-                   (int32_t)(button_index + START_TEST_FIRST_KEY),
-                   (int32_t)button_ret);
-        button_ready[button_index] = 0U;
-        continue;
-      }
-
-      if (BUTTON_EVENT_NONE == button_event ||
-          0U != board_media_app_handle_key(button_index, button_event, now_ms, board_media_submit))
-      {
-        continue;
-      }
-
-      if (BUTTON_EVENT_DOUBLE_CLICK == button_event)
-      {
-        const uint32_t track_id = (BOARD_MEDIA_SW3_INDEX == button_index) ? 1U : 2U;
-        const platform_err_t play_ret = audio_playback_app_play_stored(track_id);
-        if (PLATFORM_ERR_OK == play_ret)
-        {
-          plat_log_i("Audio QSPI playback queued: id=%lu", (unsigned long)track_id);
-        }
-        else
-        {
-          plat_log_w("Audio QSPI playback not queued: id=%lu ret=%d",
-                     (unsigned long)track_id, (int32_t)play_ret);
-        }
-        continue;
-      }
-
-      if (BUTTON_EVENT_CLICK == button_event)
-      {
-        int8_t volume_step;
-
-        if(0U == volume_ready)
-        {
-          volume_ret = audio_volume_service_init(
-              &volume_service,
-              START_TEST_I2C_TIMEOUT_MS);
-          if(PLATFORM_ERR_OK == volume_ret)
-          {
-            volume_ret = audio_volume_service_level_get(&volume_service,
-                                                        &volume_level);
-          }
-          if(PLATFORM_ERR_OK == volume_ret)
-          {
-            volume_ready = 1U;
-          }
-          plat_log_i("SW%u audio volume retry init ret=%d, volume=%u%%",
-                     (unsigned int)(button_index + START_TEST_FIRST_SW),
-                     (int32_t)volume_ret,
-                     (unsigned int)volume_level);
-        }
-
-        if(0U != volume_ready)
-        {
-          volume_step = (BOARD_MEDIA_SW3_INDEX == button_index) ?
-                        -(int8_t)START_TEST_VOLUME_STEP :
-                        (int8_t)START_TEST_VOLUME_STEP;
-          volume_ret = audio_volume_service_step(
-              &volume_service,
-              volume_step,
-              START_TEST_I2C_TIMEOUT_MS,
-              &volume_level);
-          if(PLATFORM_ERR_OK != volume_ret)
-          {
-            volume_ready = 0U;
-          }
-          plat_log_i("SW%u audio volume step=%d ret=%d, volume=%u%%",
-                     (unsigned int)(button_index + START_TEST_FIRST_SW),
-                     (int32_t)volume_step,
-                     (int32_t)volume_ret,
-                     (unsigned int)volume_level);
-        }
-      }
-    }
-
-    vTaskDelay(pdMS_TO_TICKS(START_TEST_KEY_POLL_MS));
-
   /* add user code end start_or_test_f 1 */
   }
 }
