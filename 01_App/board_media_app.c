@@ -13,6 +13,7 @@
 #include "task.h"
 #include "board_media_app.h"
 #include "audio_playback_app.h"
+#include "led_indicator_app.h"
 #include "plat_log.h"
 #include "plat_sys.h"
 /* define   -------------------------------------------------------------------------------------*/
@@ -79,7 +80,7 @@ static StackType_t                s_task_stack[BOARD_MEDIA_STACK_WORDS];
 static StaticTask_t               s_task_tcb;
 static TaskHandle_t               p_media_task;
 static board_media_io_t           s_io;
-static audio_import_app_lock_t    s_import_lock;
+static qspi_access_t              s_import_lock;
 static audio_import_save_config_t pf_save_config;
 
 /* private  functions  --------------------------------------------------------------------------*/
@@ -132,6 +133,13 @@ static uint32_t board_media_dispatch(uint32_t request) {
                                                 : BOARD_MEDIA_EVENT_START_FAILED;
 }
 
+static void board_media_import_led_poll(uint8_t import_active) {
+    const platform_err_t ret = led_indicator_app_import_poll(import_active, plat_tick_get_ms());
+    if (PLATFORM_ERR_OK != ret) {
+        plat_log_w("AUDIO_IMPORT LED update failed: ret=%d", (int)ret);
+    }
+}
+
 static void board_media_task(void *p_context) {
     (void)p_context;
     for (;;) {
@@ -142,9 +150,13 @@ static void board_media_task(void *p_context) {
         const uint8_t active = board_media_upgrade_active();
 
         const uint8_t import_was_active = audio_import_app_is_active();
+        if (0U != import_was_active) {
+            board_media_import_led_poll(import_was_active);
+        }
         audio_import_app_poll();
         const uint8_t import_active = audio_import_app_is_active();
         if (0U != import_was_active && 0U == import_active) {
+            board_media_import_led_poll(0U);
             s_io.pf_post_events(board_media_import_result_events());
         }
         /* Successful upgrade resets the MCU. Returning idle means failure. */
@@ -433,16 +445,16 @@ static void board_media_menu_timeout(board_media_menu_t *p_menu, uint32_t now_ms
 }
 
 /* exported functions ---------------------------------------------------------------------------*/
-uint8_t board_media_app_start(const board_media_io_t        *p_io,
-                              const audio_import_app_lock_t *p_import_lock,
-                              audio_import_save_config_t     pf_config_save) {
+uint8_t board_media_app_start(const board_media_io_t    *p_io,
+                              const qspi_access_t       *p_import_lock,
+                              audio_import_save_config_t pf_config_save) {
     if (NULL == p_io || NULL != p_media_task || NULL == p_io->pf_usb_host_poll ||
         NULL == p_io->pf_post_events || 0U == board_media_port_valid(&p_io->tf_upgrade) ||
         0U == board_media_port_valid(&p_io->usb_upgrade)) {
         return 0U;
     }
     if (NULL != p_import_lock &&
-        (NULL == p_import_lock->pf_try_lock || NULL == p_import_lock->pf_unlock ||
+        (NULL == p_import_lock->pf_lock || NULL == p_import_lock->pf_unlock ||
          NULL == pf_config_save || NULL == p_io->usb_import.p_name ||
          NULL == p_io->usb_import.pf_acquire || NULL == p_io->usb_import.pf_present ||
          NULL == p_io->usb_import.pf_release)) {

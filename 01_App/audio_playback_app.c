@@ -40,6 +40,7 @@
 #define AUDIO_APP_DECODER_PRIORITY            (5U)
 #define AUDIO_APP_DECODER_WAIT_MS             (20U)
 #define AUDIO_APP_STORAGE_LOCK_MS             (100U)
+#define AUDIO_APP_STORAGE_OPEN_LOCK_MS        (500U)
 #define AUDIO_APP_CS4344_WARMUP_MS            (500U)
 #define AUDIO_APP_CS4344_WARMUP_RATE_HZ       (44100U)
 #define AUDIO_APP_CS4344_WARMUP_SESSION_ID    (UINT32_MAX)
@@ -226,7 +227,7 @@ static const audio_data_source_t audio_app_default_source =
     &audio_app_default_fatfs_source
 };
 
-static SemaphoreHandle_t p_audio_app_storage_lock;
+static const qspi_access_t *p_audio_app_storage_access;
 
 static audio_data_status_t audio_app_storage_open(void *p_context) {
     const uint32_t *p_id = p_context;
@@ -240,14 +241,15 @@ static audio_data_status_t audio_app_storage_open(void *p_context) {
     if (length < 0 || (size_t)length >= sizeof(path)) {
         return AUDIO_DATA_STATUS_PARAM;
     }
-    if (pdTRUE !=
-        xSemaphoreTake(p_audio_app_storage_lock, pdMS_TO_TICKS(AUDIO_APP_STORAGE_LOCK_MS))) {
+    /* A save may already hold the lock before the reader opens. Allow a longer
+     * wait here, before decoding and output start. */
+    if (0U == p_audio_app_storage_access->pf_lock(AUDIO_APP_STORAGE_OPEN_LOCK_MS)) {
         plat_log_w("Audio QSPI open lock timeout: id=%lu", (unsigned long)*p_id);
         return AUDIO_DATA_STATUS_IO;
     }
 
     const storage_filesystem_service_ret_t ret = storage_filesystem_service_reader_open(path);
-    (void)xSemaphoreGive(p_audio_app_storage_lock);
+    p_audio_app_storage_access->pf_unlock();
     if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
         plat_log_w("Audio QSPI open failed: id=%lu ret=%u", (unsigned long)*p_id,
                    (unsigned int)ret);
@@ -265,15 +267,14 @@ static audio_data_status_t audio_app_storage_read(void     *p_context,
         return AUDIO_DATA_STATUS_PARAM;
     }
     *p_read_size = 0U;
-    if (pdTRUE !=
-        xSemaphoreTake(p_audio_app_storage_lock, pdMS_TO_TICKS(AUDIO_APP_STORAGE_LOCK_MS))) {
+    if (0U == p_audio_app_storage_access->pf_lock(AUDIO_APP_STORAGE_LOCK_MS)) {
         plat_log_w("Audio QSPI read lock timeout");
         return AUDIO_DATA_STATUS_IO;
     }
 
     const storage_filesystem_service_ret_t
         ret = storage_filesystem_service_reader_read(p_buffer, capacity, p_read_size);
-    (void)xSemaphoreGive(p_audio_app_storage_lock);
+    p_audio_app_storage_access->pf_unlock();
     if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
         plat_log_w("Audio QSPI read failed: ret=%u", (unsigned int)ret);
         return AUDIO_DATA_STATUS_IO;
@@ -285,12 +286,11 @@ static audio_data_status_t audio_app_storage_seek(void *p_context, uint32_t offs
     if (NULL == p_context) {
         return AUDIO_DATA_STATUS_PARAM;
     }
-    if (pdTRUE !=
-        xSemaphoreTake(p_audio_app_storage_lock, pdMS_TO_TICKS(AUDIO_APP_STORAGE_LOCK_MS))) {
+    if (0U == p_audio_app_storage_access->pf_lock(AUDIO_APP_STORAGE_LOCK_MS)) {
         return AUDIO_DATA_STATUS_IO;
     }
     const storage_filesystem_service_ret_t ret = storage_filesystem_service_reader_seek(offset);
-    (void)xSemaphoreGive(p_audio_app_storage_lock);
+    p_audio_app_storage_access->pf_unlock();
     if (STORAGE_FILESYSTEM_SERVICE_RET_PARAM == ret) {
         return AUDIO_DATA_STATUS_PARAM;
     }
@@ -303,12 +303,12 @@ static void audio_app_storage_close(void *p_context) {
     }
     /* Finish teardown before releasing the decoder session. The lock owner performs
      * bounded storage operations and cannot wait for the decoder while holding it. */
-    if (pdTRUE != xSemaphoreTake(p_audio_app_storage_lock, portMAX_DELAY)) {
+    if (0U == p_audio_app_storage_access->pf_lock(QSPI_ACCESS_WAIT_FOREVER)) {
         plat_log_e("Audio QSPI close lock unavailable");
         return;
     }
     const storage_filesystem_service_ret_t ret = storage_filesystem_service_reader_close();
-    (void)xSemaphoreGive(p_audio_app_storage_lock);
+    p_audio_app_storage_access->pf_unlock();
     if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
         plat_log_w("Audio QSPI close failed: ret=%u", (unsigned int)ret);
     }
@@ -1539,10 +1539,15 @@ static void audio_app_decoder_task(void *p_parameter)
     }
 }
 
-platform_err_t audio_playback_app_init(SemaphoreHandle_t p_storage_lock)
+platform_err_t audio_playback_app_init(const qspi_access_t *p_storage_access)
 {
     uint32_t block_index;
     audio_pcm_block_t *p_block;
+
+    if (NULL != p_storage_access &&
+        (NULL == p_storage_access->pf_lock || NULL == p_storage_access->pf_unlock)) {
+        return PLATFORM_ERR_PARAM;
+    }
 
     audio_app_free_queue = xQueueCreateStatic(
         AUDIO_APP_PCM_BLOCK_COUNT,
@@ -1585,7 +1590,7 @@ platform_err_t audio_playback_app_init(SemaphoreHandle_t p_storage_lock)
         }
     }
 
-    p_audio_app_storage_lock = p_storage_lock;
+    p_audio_app_storage_access = p_storage_access;
     audio_app_decoder_task_handle = xTaskCreateStatic(
         audio_app_decoder_task,
         "mp3_decode",
@@ -1631,7 +1636,7 @@ platform_err_t audio_playback_app_play_stored_from(uint32_t                track
     if (0U == track_id || (uint32_t)origin >= AUDIO_PLAYBACK_ORIGIN_NUM) {
         return PLATFORM_ERR_PARAM;
     }
-    if (NULL == p_audio_app_storage_lock) {
+    if (NULL == p_audio_app_storage_access) {
         return PLATFORM_ERR_HW;
     }
     const audio_app_player_command_t command = {

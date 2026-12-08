@@ -1,7 +1,7 @@
 /**
  **************************************************************************************************
  *@file               :   led_indicator_service.c
- *@brief              :   Apply the APP upgrade indicator state.
+ *@brief              :   Apply board LED indicator states.
  *@version            :   V1.0
  *@note               :   1 tab == 4 spaces!
  **************************************************************************************************
@@ -46,6 +46,10 @@ platform_err_t led_indicator_service_voice_set(led_indicator_voice_state_t state
 
 platform_err_t led_indicator_service_upgrade_set(bool on) {
     return bsp_led_set(BSP_LED_UPDATE, on ? BSP_LED_ON : BSP_LED_OFF);
+}
+
+platform_err_t led_indicator_service_import_set(bool on) {
+    return bsp_led_set(BSP_LED_BROADCAST, on ? BSP_LED_ON : BSP_LED_OFF);
 }
 
 /* end of file ----------------------------------------------------------------------------------*/

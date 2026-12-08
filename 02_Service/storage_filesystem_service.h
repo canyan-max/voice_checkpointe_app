@@ -86,6 +86,8 @@ storage_filesystem_service_ret_t storage_filesystem_service_stream_open(const ch
 /* Reader and writer share one stream, separate from short config I/O.
  * Serialize each call with the filesystem/Flash lock, as for writes. */
 storage_filesystem_service_ret_t storage_filesystem_service_reader_open(const char *p_path);
+/* Caller holds the same lock as reader open/close. */
+uint8_t storage_filesystem_service_reader_is_open(void);
 storage_filesystem_service_ret_t
 storage_filesystem_service_reader_read(uint8_t *p_data, uint32_t capacity, uint32_t *p_read_size);
 storage_filesystem_service_ret_t storage_filesystem_service_reader_seek(uint32_t offset);

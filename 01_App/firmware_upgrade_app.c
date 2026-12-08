@@ -58,7 +58,7 @@ typedef struct FIRMWARE_UPGRADE_SESSION_T {
 
 /* variables ------------------------------------------------------------------------------------*/
 
-static firmware_upgrade_lock_t    s_lock;
+static qspi_access_t              s_lock;
 static firmware_upgrade_session_t s_session;
 static const uint8_t              s_public_key[] = BOARD_OTA_PUBLIC_KEY_BYTES;
 _Static_assert(sizeof(s_public_key) == 32U, "Ed25519 public key must be 32 bytes");
@@ -131,7 +131,7 @@ static firmware_upgrade_progress_t firmware_upgrade_verify_readback(uint32_t siz
 }
 
 static firmware_upgrade_progress_t firmware_upgrade_process_flash(uint32_t size) {
-    if (0U == s_lock.pf_try_lock()) {
+    if (0U == s_lock.pf_lock(0U)) {
         return FIRMWARE_UPGRADE_PROGRESS_WORKING;
     }
     platform_err_t ret = PLATFORM_ERR_PARAM;
@@ -194,7 +194,7 @@ static firmware_upgrade_progress_t firmware_upgrade_process_flash(uint32_t size)
 
 /* exported functions ---------------------------------------------------------------------------*/
 
-void firmware_upgrade_app_init(const firmware_upgrade_lock_t *p_lock) {
+void firmware_upgrade_app_init(const qspi_access_t *p_lock) {
     if (NULL != p_lock && FIRMWARE_UPGRADE_IDLE == s_session.stage) {
         s_lock = *p_lock;
     }
@@ -209,7 +209,7 @@ platform_err_t firmware_upgrade_app_start(uint32_t                         packa
     if (NULL == p_io || NULL == p_io->pf_read || NULL == p_info) {
         return PLATFORM_ERR_PARAM;
     }
-    if (NULL == s_lock.pf_try_lock || NULL == s_lock.pf_unlock) {
+    if (NULL == s_lock.pf_lock || NULL == s_lock.pf_unlock) {
         return PLATFORM_ERR_HW;
     }
     if (package_size < FIRMWARE_UPGRADE_HEADER_BYTES + FIRMWARE_UPGRADE_MIN_IMAGE_BYTES ||

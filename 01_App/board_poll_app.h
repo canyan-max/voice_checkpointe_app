@@ -22,7 +22,6 @@ extern "C" {
 /* define ---------------------------------------------------------------------------------------*/
 
 /* typedef --------------------------------------------------------------------------------------*/
-typedef void (*board_poll_hook_t)(void);
 
 /* variables ------------------------------------------------------------------------------------*/
 
@@ -33,9 +32,8 @@ void board_poll_app_prepare(uint8_t volume_level);
 platform_err_t board_poll_app_volume_set(uint8_t level);
 platform_err_t board_poll_app_volume_get(uint8_t *p_level);
 
-/* Startup only, after preparing volume and starting the media App.
- * The optional diagnostic hook runs on the poll task. */
-uint8_t board_poll_app_start(board_poll_hook_t pf_gpio_poll);
+/* Startup only, after preparing volume and starting the media App. */
+uint8_t board_poll_app_start(void (*pf_pir_poll)(uint32_t now_ms));
 
 /* Media task context only. Merge result bits for the next poll without waiting. */
 void board_poll_app_post_media_events(uint32_t events);

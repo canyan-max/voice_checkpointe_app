@@ -56,9 +56,9 @@ typedef struct BOARD_MEDIA_IO_T {
 /* Call once at startup. The descriptors are copied; usb_import.p_name must
  * remain valid for the life of the task. NULL import lock disables import.
  * pf_post_events runs in the media task and must return without blocking. */
-uint8_t board_media_app_start(const board_media_io_t        *p_io,
-                              const audio_import_app_lock_t *p_import_lock,
-                              audio_import_save_config_t     pf_config_save);
+uint8_t board_media_app_start(const board_media_io_t    *p_io,
+                              const qspi_access_t       *p_import_lock,
+                              audio_import_save_config_t pf_config_save);
 
 /* Both functions run only in the board poll task. Pass zero without new results. */
 void board_media_app_poll(uint32_t events, uint32_t now_ms);

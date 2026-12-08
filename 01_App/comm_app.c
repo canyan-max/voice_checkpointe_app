@@ -242,7 +242,6 @@ static void comm_task(void *p_parameter) {
                 comm_feed_bytes(rx, size);
             }
         }
-        g_comm_actions.pf_pir_poll(g_comm_actions.p_context);
         if (NULL != g_comm_actions.pf_config_poll) {
             g_comm_actions.pf_config_poll(g_comm_actions.p_context);
         }
@@ -259,8 +258,7 @@ platform_err_t comm_app_init(const comm_app_io_t      *p_io,
         (NULL == p_actions->pf_voice_set) || (NULL == p_actions->pf_voice_repeat_set) ||
         (NULL == p_actions->pf_display_repeat_set) || (NULL == p_actions->pf_display_set) ||
         (NULL == p_actions->pf_play) || (NULL == p_actions->pf_stop) ||
-        (NULL == p_actions->pf_pir_enable_set) || (NULL == p_actions->pf_pir_item_set) ||
-        (NULL == p_actions->pf_pir_poll)) {
+        (NULL == p_actions->pf_pir_enable_set) || (NULL == p_actions->pf_pir_item_set)) {
         return PLATFORM_ERR_PARAM;
     }
     if (NULL != g_comm_task) {

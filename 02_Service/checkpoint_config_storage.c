@@ -36,6 +36,7 @@
 _Static_assert(CONFIG_MAX_BYTES == CHECKPOINT_CONFIG_FILE_MAX_BYTES, "Configuration size mismatch");
 static uint8_t             s_config_file[CONFIG_MAX_BYTES];
 static checkpoint_config_t s_import_config;
+static uint8_t             s_import_pending;
 static const uint8_t       s_config_magic[CONFIG_MAGIC_BYTES] = {'C', 'P', 'C', 'F'};
 
 /* private  functions  --------------------------------------------------------------------------*/
@@ -206,17 +207,7 @@ static storage_filesystem_service_ret_t config_load(checkpoint_config_t *p_confi
     return STORAGE_FILESYSTEM_SERVICE_RET_OK;
 }
 
-/* exported functions ---------------------------------------------------------------------------*/
-storage_filesystem_service_ret_t checkpoint_config_storage_load(checkpoint_config_t *p_config) {
-    if (NULL == p_config) {
-        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
-    }
-    uint8_t unconfigured = 0U;
-    return config_load(p_config, &unconfigured);
-}
-
-storage_filesystem_service_ret_t
-checkpoint_config_storage_save(const checkpoint_config_t *p_config) {
+static storage_filesystem_service_ret_t config_save(const checkpoint_config_t *p_config) {
     if (NULL == p_config) {
         return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
     }
@@ -246,6 +237,34 @@ checkpoint_config_storage_save(const checkpoint_config_t *p_config) {
     return storage_filesystem_service_file_replace(CONFIG_TEMP_PATH, CONFIG_PATH);
 }
 
+/* exported functions ---------------------------------------------------------------------------*/
+storage_filesystem_service_ret_t checkpoint_config_storage_load(checkpoint_config_t *p_config) {
+    if (NULL == p_config) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    uint8_t unconfigured = 0U;
+    return config_load(p_config, &unconfigured);
+}
+
+storage_filesystem_service_ret_t checkpoint_config_storage_save(const checkpoint_config_t *p_config,
+                                                                uint8_t *p_saved) {
+    if ((NULL == p_config) || (NULL == p_saved)) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    *p_saved = 0U;
+    if (0U != s_import_pending) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_OK;
+    }
+    /* The reader needs regular access to QSPI until it closes. A LittleFS commit can
+     * take longer than the decoder can wait for its next read. */
+    if (0U != storage_filesystem_service_reader_is_open()) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_BUSY;
+    }
+    const storage_filesystem_service_ret_t ret = config_save(p_config);
+    *p_saved = (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) ? 1U : 0U;
+    return ret;
+}
+
 storage_filesystem_service_ret_t checkpoint_config_storage_import(const uint8_t *p_data,
                                                                   uint32_t       size) {
     if (NULL == p_data) {
@@ -272,7 +291,11 @@ storage_filesystem_service_ret_t checkpoint_config_storage_import(const uint8_t 
             s_import_config.features     = saved_features;
         }
     }
-    return checkpoint_config_storage_save(&s_import_config);
+    const storage_filesystem_service_ret_t save_ret = config_save(&s_import_config);
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == save_ret) {
+        s_import_pending = 1U;
+    }
+    return save_ret;
 }
 
 /* end of file ----------------------------------------------------------------------------------*/

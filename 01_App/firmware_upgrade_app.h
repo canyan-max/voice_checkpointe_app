@@ -15,6 +15,7 @@
 #include <stdint.h>
 // #include <stddef.h>
 #include "plat_error.h"
+#include "qspi_access_port.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,11 +29,6 @@ typedef struct FIRMWARE_UPGRADE_IO_T {
     platform_err_t (*pf_read)(void *p_context, uint8_t *p_data, uint32_t size);
     void *p_context;
 } firmware_upgrade_io_t;
-
-typedef struct FIRMWARE_UPGRADE_LOCK_T {
-    uint8_t (*pf_try_lock)(void);
-    void (*pf_unlock)(void);
-} firmware_upgrade_lock_t;
 
 typedef struct FIRMWARE_UPGRADE_PACKAGE_INFO_T {
     uint32_t version;
@@ -51,7 +47,7 @@ typedef enum FIRMWARE_UPGRADE_PROGRESS_T {
 /* function  ------------------------------------------------------------------------------------*/
 
 /* All session calls belong to one task. Sources in other tasks must hand work to it. */
-void firmware_upgrade_app_init(const firmware_upgrade_lock_t *p_lock);
+void firmware_upgrade_app_init(const qspi_access_t *p_lock);
 /* Start verifies the VCP2 header before touching QSPI. The source starts at byte 0. */
 platform_err_t firmware_upgrade_app_start(uint32_t                         package_size,
                                           const firmware_upgrade_io_t     *p_io,

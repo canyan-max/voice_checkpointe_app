@@ -61,7 +61,7 @@ static audio_import_result_t      s_config_result;
 static uint8_t                    s_config_data[CHECKPOINT_CONFIG_FILE_MAX_BYTES];
 static uint32_t                   s_config_size;
 static uint32_t                   s_config_read_ms;
-static audio_import_app_lock_t    s_lock;
+static qspi_access_t              s_lock;
 static audio_import_app_media_t   s_media;
 static FATFS                      s_fs;
 static DIR                        s_dir;
@@ -306,7 +306,7 @@ static void audio_import_config_step(void) {
         s_config_read_ms = plat_tick_get_ms();
     }
 
-    if (0U == s_lock.pf_try_lock()) {
+    if (0U == s_lock.pf_lock(0U)) {
         if ((uint32_t)(plat_tick_get_ms() - s_config_read_ms) >= AUDIO_IMPORT_CONFIG_LOCK_WAIT_MS) {
             plat_log_w("CONFIG_IMPORT QSPI busy");
             s_state = AUDIO_IMPORT_SCAN;
@@ -368,7 +368,7 @@ static void audio_import_directory_step(void) {
 }
 
 static void audio_import_open_destination(void) {
-    if (0U == s_lock.pf_try_lock()) {
+    if (0U == s_lock.pf_lock(0U)) {
         return;
     }
     storage_filesystem_service_ret_t ret = storage_filesystem_service_directory_ensure(
@@ -395,7 +395,7 @@ static void audio_import_copy_step(void) {
         }
     }
 
-    if (0U == s_lock.pf_try_lock()) {
+    if (0U == s_lock.pf_lock(0U)) {
         return;
     }
     const storage_filesystem_service_ret_t
@@ -426,7 +426,7 @@ static void audio_import_copy_step(void) {
 }
 
 static void audio_import_publish(void) {
-    if (0U == s_lock.pf_try_lock()) {
+    if (0U == s_lock.pf_lock(0U)) {
         return;
     }
 
@@ -463,7 +463,7 @@ static void audio_import_publish(void) {
 
 static void audio_import_cleanup_step(void) {
     if (0U != s_stream_open) {
-        if (0U == s_lock.pf_try_lock()) {
+        if (0U == s_lock.pf_lock(0U)) {
             return;
         }
         const storage_filesystem_service_ret_t ret = storage_filesystem_service_stream_finish(NULL,
@@ -544,10 +544,10 @@ void audio_import_app_log_catalog(void) {
     }
 }
 
-uint8_t audio_import_app_request(const audio_import_app_lock_t  *p_lock,
+uint8_t audio_import_app_request(const qspi_access_t           *p_lock,
                                  const audio_import_app_media_t *p_media,
                                  audio_import_save_config_t      pf_config_save) {
-    if (NULL == p_lock || NULL == p_lock->pf_try_lock || NULL == p_lock->pf_unlock ||
+    if (NULL == p_lock || NULL == p_lock->pf_lock || NULL == p_lock->pf_unlock ||
         NULL == pf_config_save || AUDIO_IMPORT_IDLE != s_state) {
         plat_log_w("AUDIO_IMPORT unavailable or busy");
         return 0U;

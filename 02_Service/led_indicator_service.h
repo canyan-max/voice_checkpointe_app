@@ -1,7 +1,7 @@
 /**
  **************************************************************************************************
  *@file               :   led_indicator_service.h
- *@brief              :   Apply the APP upgrade indicator state.
+ *@brief              :   Apply board LED indicator states.
  *@version            :   V1.0
  *@note               :   1 tab == 4 spaces!
  **************************************************************************************************
@@ -37,6 +37,7 @@ typedef enum LED_INDICATOR_VOICE_STATE_T {
 platform_err_t led_indicator_service_init(void);
 platform_err_t led_indicator_service_voice_set(led_indicator_voice_state_t state);
 platform_err_t led_indicator_service_upgrade_set(bool on);
+platform_err_t led_indicator_service_import_set(bool on);
 
 #ifdef __cplusplus
 }

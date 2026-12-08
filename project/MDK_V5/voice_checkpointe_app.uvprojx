@@ -743,6 +743,16 @@
               <FilePath>..\..\01_App\comm_app.c</FilePath>
             </File>
             <File>
+              <FileName>checkpoint_runtime.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\01_App\checkpoint_runtime.c</FilePath>
+            </File>
+            <File>
+              <FileName>qspi_access_port.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\01_App\qspi_access_port.c</FilePath>
+            </File>
+            <File>
               <FileName>firmware_upgrade_app.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\01_App\firmware_upgrade_app.c</FilePath>
@@ -848,6 +858,26 @@
           <GroupName>02_Service</GroupName>
           <Files>
             <File>
+              <FileName>camera_power_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\02_Service\camera_power_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>camera_power_service.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\02_Service\camera_power_service.h</FilePath>
+            </File>
+            <File>
+              <FileName>analog_input_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\02_Service\analog_input_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>analog_input_service.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\02_Service\analog_input_service.h</FilePath>
+            </File>
+            <File>
               <FileName>audio_data_source.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\..\02_Service\audio_data_source.h</FilePath>
@@ -866,6 +896,16 @@
               <FileName>firmware_staging_service.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\02_Service\firmware_staging_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>alarm_output_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\02_Service\alarm_output_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>alarm_output_service.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\02_Service\alarm_output_service.h</FilePath>
             </File>
             <File>
               <FileName>led_indicator_service.c</FileName>
@@ -958,6 +998,26 @@
           <GroupName>03_Platform/bsp</GroupName>
           <Files>
             <File>
+              <FileName>bsp_camera_power.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\03_Platform\bsp\bsp_camera_power.c</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_camera_power.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\03_Platform\bsp\bsp_camera_power.h</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_analog_input.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\03_Platform\bsp\bsp_analog_input.c</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_analog_input.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\03_Platform\bsp\bsp_analog_input.h</FilePath>
+            </File>
+            <File>
               <FileName>bsp_audio_amplifier.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\03_Platform\bsp\bsp_audio_amplifier.c</FilePath>
@@ -1001,6 +1061,26 @@
               <FileName>bsp_led.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\03_Platform\bsp\bsp_led.c</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_alarm_output.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\03_Platform\bsp\bsp_alarm_output.c</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_alarm_output.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\03_Platform\bsp\bsp_alarm_output.h</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_edge_input.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\03_Platform\bsp\bsp_edge_input.c</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_edge_input.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\03_Platform\bsp\bsp_edge_input.h</FilePath>
             </File>
             <File>
               <FileName>bsp_sd_card.c</FileName>
@@ -1073,6 +1153,11 @@
           <GroupName>03_Platform/mcu_interface</GroupName>
           <Files>
             <File>
+              <FileName>plat_adc.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\03_Platform\mcu_interface\plat_adc.h</FilePath>
+            </File>
+            <File>
               <FileName>plat_gpio.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\..\03_Platform\mcu_interface\plat_gpio.h</FilePath>
@@ -1122,6 +1207,11 @@
         <Group>
           <GroupName>04_Implmcu_at32</GroupName>
           <Files>
+            <File>
+              <FileName>at32f435_adc.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\04_Impl\mcu_at32\at32f435_adc.c</FilePath>
+            </File>
             <File>
               <FileName>at32f435_gpio.c</FileName>
               <FileType>1</FileType>

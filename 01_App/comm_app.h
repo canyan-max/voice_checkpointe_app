@@ -51,9 +51,8 @@ typedef struct COMM_APP_ACTIONS_T {
     platform_err_t (*pf_pir_item_set)(void *p_context, uint8_t item_number);
     platform_err_t (*pf_setting_get)(void *p_context, uint8_t command, uint8_t *p_value);
     platform_err_t (*pf_output_setting_set)(void *p_context, uint8_t command, uint8_t value);
-    void (*pf_pir_poll)(void *p_context);
     void (*pf_device_id_changed)(void *p_context, uint8_t device_id);
-    /* Optional periodic work after handling received bytes and PIR. */
+    /* Optional periodic work after handling received bytes. */
     void (*pf_config_poll)(void *p_context);
 } comm_app_actions_t;
 

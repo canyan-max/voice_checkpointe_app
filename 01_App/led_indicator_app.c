@@ -23,6 +23,7 @@
 #define LED_INDICATOR_VOICE_FAST_ON_MS    (30U)
 #define LED_INDICATOR_VOICE_FAST_OFF_MS   (40U)
 #define LED_INDICATOR_UPGRADE_TOGGLE_MS    (500U)
+#define LED_INDICATOR_IMPORT_TOGGLE_MS     (500U)
 
 /* variables ----------------------------------------------------------------*/
 static StaticTimer_t               led_indicator_timer_control;
@@ -34,6 +35,10 @@ static uint8_t                     s_voice_fast;
 static uint8_t                     led_indicator_is_started;
 static uint32_t                    s_upgrade_changed_ms;
 static bool                        s_upgrade_is_on;
+/* Owned by the media worker; separate from the voice timer and upgrade lamp. */
+static uint32_t s_import_changed_ms;
+static bool     s_import_active;
+static bool     s_import_is_on;
 
 /* private functions --------------------------------------------------------*/
 static led_indicator_voice_state_t led_indicator_voice_pattern(TickType_t elapsed_ticks) {
@@ -149,6 +154,20 @@ platform_err_t led_indicator_app_upgrade_poll(uint32_t now_ms) {
 platform_err_t led_indicator_app_upgrade_stop(void) {
     s_upgrade_is_on = false;
     return led_indicator_service_upgrade_set(s_upgrade_is_on);
+}
+
+platform_err_t led_indicator_app_import_poll(uint8_t import_active, uint32_t now_ms) {
+    const bool active = (0U != import_active);
+    if (active != s_import_active) {
+        s_import_active = active;
+        s_import_is_on  = active;
+    } else if (active && (now_ms - s_import_changed_ms >= LED_INDICATOR_IMPORT_TOGGLE_MS)) {
+        s_import_is_on = !s_import_is_on;
+    } else {
+        return PLATFORM_ERR_OK;
+    }
+    s_import_changed_ms = now_ms;
+    return led_indicator_service_import_set(s_import_is_on);
 }
 
 /* end of file --------------------------------------------------------------*/

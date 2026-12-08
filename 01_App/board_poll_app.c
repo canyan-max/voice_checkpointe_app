@@ -8,15 +8,19 @@
  */
 
 /* includes -------------------------------------------------------------------------------------*/
+#include <stdbool.h>
 #include "FreeRTOS.h"
 #include "semphr.h"
 #include "task.h"
 #include "board_poll_app.h"
+#include "alarm_output_service.h"
+#include "analog_input_service.h"
 #include "audio_playback_app.h"
 #include "audio_volume_service.h"
 #include "board_media_app.h"
 #include "board_resources.h"
 #include "button.h"
+#include "camera_power_service.h"
 #include "plat_gpio.h"
 #include "plat_log.h"
 #include "plat_sys.h"
@@ -24,6 +28,7 @@
 
 /* define   -------------------------------------------------------------------------------------*/
 #define BOARD_POLL_PERIOD_MS            (10U)
+#define BOARD_POLL_ADC_LOG_PERIOD_MS    (1000U)
 #define BOARD_POLL_STACK_WORDS          (1536U)
 #define BOARD_POLL_KEY_DEBOUNCE_MS      (30U)
 #define BOARD_POLL_KEY_LONG_PRESS_MS    (1000U)
@@ -44,7 +49,6 @@ static const button_timing_t s_key_timing = {
 };
 #define BOARD_POLL_KEY_COUNT (sizeof(s_key_gpio) / sizeof(s_key_gpio[0U]))
 
-static board_poll_hook_t      pf_irq_poll;
 static StaticTask_t           s_task_tcb;
 static StackType_t            s_task_stack[BOARD_POLL_STACK_WORDS];
 static TaskHandle_t           p_poll_task;
@@ -201,16 +205,103 @@ static void board_poll_keys(uint32_t now_ms) {
     }
 }
 
+static void (*pf_poll_pir)(uint32_t now_ms);
+
+static void board_poll_alarm(void) {
+    static bool          s_error_logged;
+    const platform_err_t ret = alarm_output_service_poll(plat_tick_get_ms());
+    if ((PLATFORM_ERR_OK != ret) && !s_error_logged) {
+        plat_log_w("Alarm output update failed: ret=%d", (int)ret);
+    }
+    s_error_logged = (PLATFORM_ERR_OK != ret);
+}
+
+static void board_poll_camera_power(uint32_t now_ms, const analog_input_sample_t *p_sample) {
+    static bool           s_error_logged;
+    camera_power_change_t change = {0};
+    const platform_err_t  ret    = camera_power_service_poll(now_ms, p_sample, &change);
+    if ((PLATFORM_ERR_OK != ret) && !s_error_logged) {
+        plat_log_w("PE15 12V update failed: ret=%d", (int)ret);
+    }
+    s_error_logged = (PLATFORM_ERR_OK != ret);
+
+    switch (change.event) {
+        case CAMERA_POWER_EVENT_ENABLED:
+            plat_log_i("PE15 12V enabled: input=%lu mV", (unsigned long)change.filtered_input_mv);
+            break;
+        case CAMERA_POWER_EVENT_UNDERVOLTAGE:
+            plat_log_i("PE15 12V disabled: low input=%lu mV",
+                       (unsigned long)change.filtered_input_mv);
+            break;
+        case CAMERA_POWER_EVENT_ADC_STALE:
+            plat_log_w("PE15 12V disabled: ADC stale");
+            break;
+        case CAMERA_POWER_EVENT_NONE:
+        default:
+            break;
+    }
+}
+
+static void board_poll_analog(uint32_t now_ms, bool camera_ready) {
+    static uint32_t       s_last_log_ms;
+    static uint32_t       s_error_count;
+    static platform_err_t s_last_error;
+
+    const platform_err_t ret = analog_input_service_poll(now_ms);
+    if (PLATFORM_ERR_OK != ret) {
+        s_error_count++;
+        s_last_error = ret;
+    }
+    const bool report_due = ((now_ms - s_last_log_ms) >= BOARD_POLL_ADC_LOG_PERIOD_MS);
+    if (!camera_ready && !report_due) {
+        return;
+    }
+
+    analog_input_sample_t sample       = {0};
+    const platform_err_t  snapshot_ret = analog_input_service_get_latest(&sample);
+    if (camera_ready) {
+        board_poll_camera_power(now_ms, &sample);
+    }
+    if (!report_due) {
+        return;
+    }
+    s_last_log_ms = now_ms;
+    if (PLATFORM_ERR_OK != snapshot_ret) {
+        plat_log_w("ADC sample unavailable: ret=%d", (int)snapshot_ret);
+        return;
+    }
+    plat_log_i("ADC sample: PA0 raw=%u valid=%u PA1 raw=%u input=%lu mV valid=%u "
+               "errors=%lu last_err=%d",
+               (unsigned int)sample.audio_raw, (unsigned int)sample.audio_valid,
+               (unsigned int)sample.input_raw, (unsigned long)sample.input_mv,
+               (unsigned int)sample.input_valid, (unsigned long)s_error_count, (int)s_last_error);
+}
+
 static void board_poll_task(void *p_context) {
     (void)p_context;
+    const platform_err_t alarm_init_ret = alarm_output_service_init();
+    if (PLATFORM_ERR_OK != alarm_init_ret) {
+        plat_log_e("Alarm output init failed: ret=%d", (int)alarm_init_ret);
+    }
+    const platform_err_t camera_init_ret = camera_power_service_init();
+    if (PLATFORM_ERR_OK != camera_init_ret) {
+        plat_log_e("PE15 12V init failed: ret=%d", (int)camera_init_ret);
+    }
+    const platform_err_t analog_init_ret = analog_input_service_init();
+    if (PLATFORM_ERR_OK != analog_init_ret) {
+        plat_log_e("ADC sampling init failed: ret=%d", (int)analog_init_ret);
+    }
     board_poll_keys_init(plat_tick_get_ms());
 
     for (;;) {
+        if (PLATFORM_ERR_OK == alarm_init_ret) {
+            board_poll_alarm();
+        }
+        if (PLATFORM_ERR_OK == analog_init_ret) {
+            board_poll_analog(plat_tick_get_ms(), PLATFORM_ERR_OK == camera_init_ret);
+        }
         /* Keep board sampling short. Slower checks can gate on elapsed time;
          * long operations belong in their own worker. */
-        if (NULL != pf_irq_poll) {
-            pf_irq_poll();
-        }
         sd_card_presence_app_poll();
 
         const uint32_t now_ms       = plat_tick_get_ms();
@@ -220,6 +311,9 @@ static void board_poll_task(void *p_context) {
         }
         board_media_app_poll(media_events, now_ms);
         board_poll_keys(now_ms);
+        if (NULL != pf_poll_pir) {
+            pf_poll_pir(now_ms);
+        }
 
         vTaskDelay(pdMS_TO_TICKS(BOARD_POLL_PERIOD_MS));
     }
@@ -269,9 +363,9 @@ platform_err_t board_poll_app_volume_get(uint8_t *p_level) {
     return ret;
 }
 
-uint8_t board_poll_app_start(board_poll_hook_t pf_gpio_poll) {
+uint8_t board_poll_app_start(void (*pf_pir_poll)(uint32_t now_ms)) {
     if (NULL == p_poll_task) {
-        pf_irq_poll = pf_gpio_poll;
+        pf_poll_pir = pf_pir_poll;
         p_poll_task = xTaskCreateStatic(board_poll_task, "board_poll", BOARD_POLL_STACK_WORDS, NULL,
                                         tskIDLE_PRIORITY, s_task_stack, &s_task_tcb);
     }

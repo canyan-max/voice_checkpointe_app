@@ -13,11 +13,10 @@ extern "C" {
 #endif
 
 #include <stdint.h>
-#include "FreeRTOS.h"
-#include "semphr.h"
 #include "audio_data_source.h"
 #include "bsp_voice_synthesis.h"
 #include "plat_error.h"
+#include "qspi_access_port.h"
 
 #define AUDIO_PLAYBACK_APP_VOICE_TEXT_MAX_BYTES  512U
 #define AUDIO_PLAYBACK_APP_CAPTION_MAX_BYTES     (400U)
@@ -50,8 +49,8 @@ typedef struct AUDIO_PLAYBACK_VOICE_REQUEST_T {
     audio_playback_origin_t         origin;
 } audio_playback_voice_request_t;
 
-/* NULL storage lock leaves QSPI playback unavailable; other sources still work. */
-platform_err_t audio_playback_app_init(SemaphoreHandle_t p_storage_lock);
+/* NULL disables QSPI playback. A supplied interface must outlive the audio tasks. */
+platform_err_t audio_playback_app_init(const qspi_access_t *p_storage_access);
 platform_err_t audio_playback_app_play(const audio_data_source_t *p_source);
 /* OK means the numbered LittleFS track was queued. The decoder opens it later. */
 platform_err_t audio_playback_app_play_stored(uint32_t track_id);

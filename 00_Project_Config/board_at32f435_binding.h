@@ -33,6 +33,8 @@ extern "C"
 #define BOARD_GPIO_LED_POWER_CS_PIN      LED_POWER_CS_PC9_PIN
 #define BOARD_GPIO_ALARM_OUT_PORT        ALARM_OUT_PB7_GPIO_PORT
 #define BOARD_GPIO_ALARM_OUT_PIN         ALARM_OUT_PB7_PIN
+#define BOARD_GPIO_CAMERA_POWER_EN_PORT  CAME_POWEN_PE15_GPIO_PORT
+#define BOARD_GPIO_CAMERA_POWER_EN_PIN   CAME_POWEN_PE15_PIN
 #define BOARD_GPIO_TTS_RST_PORT          TTS_RST_PB9_GPIO_PORT
 #define BOARD_GPIO_TTS_RST_PIN           TTS_RST_PB9_PIN
 #define BOARD_GPIO_TPA_SDZ_PORT          TPA_SDZ_PE5_GPIO_PORT
@@ -130,6 +132,11 @@ extern "C"
 #define BOARD_SPI_FONT_ROM_CS_PIN             GPIO_PINS_15
 
 #define BOARD_QSPI_STORAGE_INSTANCE           QSPI1
+
+/* ADC inputs: generated ADC1 IN0 on PA0 and IN1 on PA1. */
+#define BOARD_ADC_UNIT                   (ADC1)
+#define BOARD_ADC_AUDIO_SENSE_CHANNEL    (ADC_CHANNEL_0)
+#define BOARD_ADC_INPUT_VOLTAGE_CHANNEL  (ADC_CHANNEL_1)
 
 /* typedef ------------------------------------------------------------------*/
 

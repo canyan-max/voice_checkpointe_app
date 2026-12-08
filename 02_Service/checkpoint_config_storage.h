@@ -35,8 +35,11 @@ extern "C" {
 /* Caller serializes access and mounts storage before loading or saving. */
 /* On load failure the caller's configuration is unchanged. */
 storage_filesystem_service_ret_t checkpoint_config_storage_load(checkpoint_config_t *p_config);
-storage_filesystem_service_ret_t
-checkpoint_config_storage_save(const checkpoint_config_t *p_config);
+
+/* On OK, p_saved is 1 if written; 0 if an imported configuration is awaiting reboot. */
+/* BUSY while the streaming reader is open; retry once it has closed. */
+storage_filesystem_service_ret_t checkpoint_config_storage_save(const checkpoint_config_t *p_config,
+                                                                uint8_t                   *p_saved);
 
 /* Caller holds the storage lock. Valid saved config retains its ID; absent or
  * malformed config adopts the external ID. Storage I/O errors abort the import. */

@@ -60,10 +60,21 @@ typedef struct CHECKPOINT_CONFIG_T {
     uint8_t                  features;
 } checkpoint_config_t;
 
+typedef struct CHECKPOINT_VOICE_ITEM_T {
+    const uint8_t *p_voice_text;
+    const uint8_t *p_display_text;
+    uint16_t       voice_text_size;
+    uint16_t       display_text_size;
+    uint8_t        voice_repeat;
+    uint8_t        display_cycles;
+} checkpoint_voice_item_t;
+
 /* variables ------------------------------------------------------------------------------------*/
 
 /* function  ------------------------------------------------------------------------------------*/
 /* The caller owns the config and serializes access. Item numbers are 1 to 3. */
+void checkpoint_config_defaults(checkpoint_config_t *p_config, uint8_t device_id);
+
 /* A zero length clears the item; p_text may be NULL only in that case. */
 platform_err_t checkpoint_config_voice_set(checkpoint_config_t *p_config,
                                            uint8_t              item_number,
@@ -80,6 +91,11 @@ platform_err_t checkpoint_config_display_set(checkpoint_config_t *p_config,
 const checkpoint_item_config_t *checkpoint_config_item_get(const checkpoint_config_t *p_config,
                                                            uint8_t                    item_number);
 
+/* Borrowed text. Rejects empty voice items and normalizes the display cycle count. */
+platform_err_t checkpoint_config_voice_item_get(const checkpoint_config_t *p_config,
+                                                uint8_t                    item_number,
+                                                checkpoint_voice_item_t   *p_voice_item);
+
 platform_err_t checkpoint_config_voice_repeat_set(checkpoint_config_t *p_config,
                                                   uint8_t              repeat_count);
 platform_err_t checkpoint_config_display_repeat_set(checkpoint_config_t *p_config,
@@ -87,6 +103,9 @@ platform_err_t checkpoint_config_display_repeat_set(checkpoint_config_t *p_confi
 
 platform_err_t checkpoint_config_pir_enable_set(checkpoint_config_t *p_config, uint8_t enabled);
 platform_err_t checkpoint_config_pir_item_set(checkpoint_config_t *p_config, uint8_t item_number);
+
+platform_err_t checkpoint_config_led_mode_set(checkpoint_config_t *p_config, uint8_t mode);
+platform_err_t checkpoint_config_features_set(checkpoint_config_t *p_config, uint8_t features);
 
 #ifdef __cplusplus
 }

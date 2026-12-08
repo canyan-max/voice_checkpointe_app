@@ -29,6 +29,9 @@ platform_err_t led_indicator_app_upgrade_start(uint32_t now_ms);
 platform_err_t led_indicator_app_upgrade_poll(uint32_t now_ms);
 platform_err_t led_indicator_app_upgrade_stop(void);
 
+/* Media worker only. Pass zero when the import has returned to idle. */
+platform_err_t led_indicator_app_import_poll(uint8_t import_active, uint32_t now_ms);
+
 #ifdef __cplusplus
 }
 #endif

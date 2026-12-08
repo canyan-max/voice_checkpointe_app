@@ -636,6 +636,10 @@ storage_filesystem_service_reader_read(uint8_t *p_data, uint32_t capacity, uint3
     return STORAGE_FILESYSTEM_SERVICE_RET_OK;
 }
 
+uint8_t storage_filesystem_service_reader_is_open(void) {
+    return s_reader_open;
+}
+
 storage_filesystem_service_ret_t storage_filesystem_service_reader_seek(uint32_t offset) {
     if (0U == s_reader_open) {
         return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
