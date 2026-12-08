@@ -23,6 +23,10 @@ extern "C" {
 #define PROTO_CHECKPOINT_DEFAULT_ID (0x01U)
 #define PROTO_CHECKPOINT_REPLY_SIZE (7U)
 #define PROTO_CHECKPOINT_VOICE_TEXT_MAX_BYTES (400U)
+#define PROTO_CHECKPOINT_DISPLAY_TEXT_MAX_BYTES (400U)
+#define PROTO_CHECKPOINT_QUERY (0xFFU)
+#define PROTO_CHECKPOINT_PIR_QUERY (0x80U)
+#define PROTO_CHECKPOINT_VOLUME_MAX (31U)
 
 /* typedef ------------------------------------------------------------------*/
 typedef enum PROTO_CHECKPOINT_COMMAND_T {
@@ -38,6 +42,9 @@ typedef enum PROTO_CHECKPOINT_COMMAND_T {
     PROTO_CHECKPOINT_DISPLAY_2      = 0xF9U,
     PROTO_CHECKPOINT_DISPLAY_3      = 0xFAU,
     PROTO_CHECKPOINT_PIR_ITEM       = 0xFBU,
+    PROTO_CHECKPOINT_LED_MODE       = 0xFCU,
+    PROTO_CHECKPOINT_VOLUME         = 0xFDU,
+    PROTO_CHECKPOINT_FEATURES       = 0xFEU,
 } proto_checkpoint_command_t;
 
 typedef enum PROTO_CHECKPOINT_RESULT_T {
@@ -89,21 +96,16 @@ uint32_t proto_checkpoint_partial_size(const proto_checkpoint_parser_t *p_parser
  * BAD_CHECKSUM exposes the addressed request's ID and command for a reply.
  * Its payload is unavailable and must not be processed.
  * IGNORED indicates a valid frame addressed to another device. */
-proto_checkpoint_result_t
-proto_checkpoint_feed(proto_checkpoint_parser_t  *p_parser,
-                      uint8_t                     byte,
-                      proto_checkpoint_request_t *p_request);
+proto_checkpoint_result_t proto_checkpoint_feed(proto_checkpoint_parser_t  *p_parser,
+                                                uint8_t                     byte,
+                                                proto_checkpoint_request_t *p_request);
 
 /* Check command data after the request envelope has passed validation. */
-uint8_t
-proto_checkpoint_payload_valid(const proto_checkpoint_request_t *p_request);
+uint8_t proto_checkpoint_payload_valid(const proto_checkpoint_request_t *p_request);
 
 /* Return the number of bytes written, or zero on invalid arguments. */
-size_t proto_checkpoint_encode_reply(uint8_t *p_reply,
-                                     size_t   capacity,
-                                     uint8_t  id,
-                                     uint8_t  command,
-                                     uint8_t  data);
+size_t proto_checkpoint_encode_reply(
+    uint8_t *p_reply, size_t capacity, uint8_t id, uint8_t command, uint8_t data);
 
 #ifdef __cplusplus
 }

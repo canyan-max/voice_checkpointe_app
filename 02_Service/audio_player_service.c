@@ -170,7 +170,9 @@ platform_err_t audio_player_service_unmute(
     {
         return PLATFORM_ERR_PARAM;
     }
-    ret = bsp_audio_amplifier_mute_set(BSP_AUDIO_AMPLIFIER_UNMUTED);
+    ret = bsp_audio_amplifier_mute_set((0U != p_service->speaker_disabled)
+                                         ? BSP_AUDIO_AMPLIFIER_MUTED
+                                         : BSP_AUDIO_AMPLIFIER_UNMUTED);
     if(PLATFORM_ERR_OK != ret)
     {
         p_service->state = AUDIO_PLAYER_SERVICE_STATE_ERROR;
@@ -299,7 +301,9 @@ platform_err_t audio_player_service_voice_synthesis_start(
         p_service->voice_ready = 0U;
         return ret;
     }
-    ret = bsp_audio_amplifier_mute_set(BSP_AUDIO_AMPLIFIER_UNMUTED);
+    ret = bsp_audio_amplifier_mute_set((0U != p_service->speaker_disabled)
+                                         ? BSP_AUDIO_AMPLIFIER_MUTED
+                                         : BSP_AUDIO_AMPLIFIER_UNMUTED);
     if (PLATFORM_ERR_OK != ret) {
         return ret;
     }

@@ -17,7 +17,6 @@
 #include "led_indicator_service.h"
 
 /* define -------------------------------------------------------------------*/
-#define LED_INDICATOR_VOICE_FAST          (1U) /* Set to 0U for the original slow pattern. */
 #define LED_INDICATOR_TIMER_PERIOD_MS     (10U)
 #define LED_INDICATOR_VOICE_SLOW_SLOT_MS  (2000U)
 #define LED_INDICATOR_VOICE_FAST_SLOT_MS  (1500U)
@@ -31,16 +30,16 @@ static TimerHandle_t               led_indicator_timer;
 static TickType_t                  s_voice_started_at;
 static led_indicator_voice_state_t s_voice_output;
 static bool                        s_voice_active;
+static uint8_t                     s_voice_fast;
 static uint8_t                     led_indicator_is_started;
 static uint32_t                    s_upgrade_changed_ms;
 static bool                        s_upgrade_is_on;
 
 /* private functions --------------------------------------------------------*/
 static led_indicator_voice_state_t led_indicator_voice_pattern(TickType_t elapsed_ticks) {
-    const TickType_t slot_ticks = pdMS_TO_TICKS((0U != LED_INDICATOR_VOICE_FAST)
-                                                    ? LED_INDICATOR_VOICE_FAST_SLOT_MS
-                                                    : LED_INDICATOR_VOICE_SLOW_SLOT_MS);
-    if (0U != LED_INDICATOR_VOICE_FAST) {
+    const TickType_t slot_ticks = pdMS_TO_TICKS(
+        (0U != s_voice_fast) ? LED_INDICATOR_VOICE_FAST_SLOT_MS : LED_INDICATOR_VOICE_SLOW_SLOT_MS);
+    if (0U != s_voice_fast) {
         const TickType_t pulse_ticks  = pdMS_TO_TICKS(LED_INDICATOR_VOICE_FAST_ON_MS +
                                                       LED_INDICATOR_VOICE_FAST_OFF_MS);
         const TickType_t slot_elapsed = elapsed_ticks % slot_ticks;
@@ -97,7 +96,7 @@ platform_err_t led_indicator_app_init(void) {
     return PLATFORM_ERR_OK;
 }
 
-platform_err_t led_indicator_app_voice_start(void) {
+platform_err_t led_indicator_app_voice_start(uint8_t fast) {
     platform_err_t ret;
 
     if (0U == led_indicator_is_started) {
@@ -108,6 +107,7 @@ platform_err_t led_indicator_app_voice_start(void) {
     ret            = led_indicator_service_voice_set(LED_INDICATOR_VOICE_RED);
     s_voice_active = (PLATFORM_ERR_OK == ret);
     if (s_voice_active) {
+        s_voice_fast       = fast;
         s_voice_started_at = xTaskGetTickCount();
         s_voice_output     = LED_INDICATOR_VOICE_RED;
     } else {

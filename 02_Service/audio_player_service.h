@@ -57,6 +57,7 @@ typedef struct AUDIO_PLAYER_SERVICE_T {
     uint8_t voice_ready;
     uint8_t voice_probe_sent;
     uint8_t voice_handoff_pending;
+    uint8_t speaker_disabled; /* Normal playback only; emergency has its own path. */
     audio_player_voice_session_t voice;
     uint16_t dma_samples[AUDIO_PLAYER_DMA_SAMPLE_COUNT];
 } audio_player_service_t;

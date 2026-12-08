@@ -17,13 +17,12 @@
 #include "plat_error.h"
 
 #ifdef __cplusplus
-extern "C"
-{
+extern "C" {
 #endif // end of __cplusplus
 /* define ---------------------------------------------------------------------------------------*/
 #define CHECKPOINT_CONFIG_ITEM_COUNT             (3U)
 #define CHECKPOINT_CONFIG_VOICE_TEXT_MAX_BYTES   (400U)
-#define CHECKPOINT_CONFIG_DISPLAY_TEXT_MAX_BYTES (200U)
+#define CHECKPOINT_CONFIG_DISPLAY_TEXT_MAX_BYTES (400U)
 #define CHECKPOINT_CONFIG_VOICE_REPEAT_MAX       (16U)
 #define CHECKPOINT_CONFIG_VOICE_REPEAT_DEFAULT   (1U)
 #define CHECKPOINT_CONFIG_DISPLAY_REPEAT_MAX     (16U)
@@ -31,6 +30,15 @@ extern "C"
 
 #define CHECKPOINT_CONFIG_PIR_ENABLED_DEFAULT    (1U)
 #define CHECKPOINT_CONFIG_PIR_ITEM_DEFAULT       (1U)
+#define CHECKPOINT_CONFIG_LED_MODE_DEFAULT       (1U)
+#define CHECKPOINT_CONFIG_VOLUME_DEFAULT         (0U)
+#define CHECKPOINT_CONFIG_VOLUME_MAX             (31U)
+#define CHECKPOINT_CONFIG_FEATURE_DISPLAY        (0x01U)
+#define CHECKPOINT_CONFIG_FEATURE_SPEAKER        (0x02U)
+#define CHECKPOINT_CONFIG_FEATURE_LED            (0x04U)
+#define CHECKPOINT_CONFIG_FEATURE_DEFAULT        (CHECKPOINT_CONFIG_FEATURE_DISPLAY | \
+                                                 CHECKPOINT_CONFIG_FEATURE_SPEAKER | \
+                                                 CHECKPOINT_CONFIG_FEATURE_LED)
 
 /* typedef --------------------------------------------------------------------------------------*/
 typedef struct CHECKPOINT_ITEM_CONFIG_T {
@@ -47,6 +55,9 @@ typedef struct CHECKPOINT_CONFIG_T {
     uint8_t                  display_repeat;
     uint8_t                  pir_enabled;
     uint8_t                  pir_item_number;
+    uint8_t                  led_mode;
+    uint8_t                  volume_level;
+    uint8_t                  features;
 } checkpoint_config_t;
 
 /* variables ------------------------------------------------------------------------------------*/

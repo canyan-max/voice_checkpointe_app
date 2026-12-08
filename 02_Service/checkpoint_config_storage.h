@@ -22,9 +22,9 @@ extern "C" {
 #endif // end of __cplusplus
 /* define ---------------------------------------------------------------------------------------*/
 
-/* V1 header and CRC (14 bytes), two lengths per item, plus text. */
+/* V2 header and CRC (17 bytes), two lengths per item, plus text. */
 #define CHECKPOINT_CONFIG_FILE_MAX_BYTES \
-    (14U + CHECKPOINT_CONFIG_ITEM_COUNT * (4U + CHECKPOINT_CONFIG_VOICE_TEXT_MAX_BYTES + \
+    (17U + CHECKPOINT_CONFIG_ITEM_COUNT * (4U + CHECKPOINT_CONFIG_VOICE_TEXT_MAX_BYTES + \
                                            CHECKPOINT_CONFIG_DISPLAY_TEXT_MAX_BYTES))
 
 /* typedef --------------------------------------------------------------------------------------*/

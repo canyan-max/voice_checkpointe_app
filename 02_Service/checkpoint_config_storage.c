@@ -12,18 +12,20 @@
 #include "checkpoint_config_storage.h"
 
 /* define   -------------------------------------------------------------------------------------*/
-/* V1: magic/version, five scalar settings, six LE16 lengths with their data,
- * then LE32 CRC over all preceding bytes. Only live text bytes are serialized. */
+/* V2 adds LED mode, volume and feature bits after the V1 scalar settings. */
 #define CONFIG_PATH          "/checkpoint.cfg"
 #define CONFIG_TEMP_PATH     "/checkpoint.tmp"
-#define CONFIG_VERSION       (1U)
+#define CONFIG_VERSION_V1    (1U)
+#define CONFIG_VERSION       (2U)
 #define CONFIG_MAGIC_BYTES   (4U)
-#define CONFIG_HEADER_BYTES  (10U)
+#define CONFIG_HEADER_V1     (10U)
+#define CONFIG_HEADER_BYTES  (13U)
 #define CONFIG_CRC_BYTES     (4U)
 #define CONFIG_LENGTH_BYTES  (2U)
-#define CONFIG_MIN_BYTES     (CONFIG_HEADER_BYTES + CONFIG_CRC_BYTES + \
+#define CONFIG_MIN_BYTES     (CONFIG_HEADER_V1 + CONFIG_CRC_BYTES + \
                               CHECKPOINT_CONFIG_ITEM_COUNT * 2U * CONFIG_LENGTH_BYTES)
-#define CONFIG_MAX_BYTES     (CONFIG_MIN_BYTES + CHECKPOINT_CONFIG_ITEM_COUNT * \
+#define CONFIG_MAX_BYTES     (CONFIG_MIN_BYTES + CONFIG_HEADER_BYTES - CONFIG_HEADER_V1 + \
+                              CHECKPOINT_CONFIG_ITEM_COUNT * \
                               (CHECKPOINT_CONFIG_VOICE_TEXT_MAX_BYTES + \
                                CHECKPOINT_CONFIG_DISPLAY_TEXT_MAX_BYTES))
 
@@ -57,18 +59,28 @@ static uint8_t config_settings_valid(uint8_t voice_repeat,
            (pir_item_number >= 1U) && (pir_item_number <= CHECKPOINT_CONFIG_ITEM_COUNT);
 }
 
+static uint8_t config_outputs_valid(uint8_t led_mode, uint8_t volume, uint8_t features) {
+    return (led_mode <= 1U) && (volume <= CHECKPOINT_CONFIG_VOLUME_MAX) &&
+           (features <= CHECKPOINT_CONFIG_FEATURE_DEFAULT);
+}
+
 static uint32_t config_encode(const checkpoint_config_t *p_config) {
     if (0U == config_settings_valid(p_config->voice_repeat, p_config->display_repeat,
-                                    p_config->pir_enabled, p_config->pir_item_number)) {
+                                    p_config->pir_enabled, p_config->pir_item_number) ||
+        (0U ==
+         config_outputs_valid(p_config->led_mode, p_config->volume_level, p_config->features))) {
         return 0U;
     }
     memcpy(s_config_file, s_config_magic, CONFIG_MAGIC_BYTES);
-    s_config_file[4U] = CONFIG_VERSION;
-    s_config_file[5U] = p_config->device_id;
-    s_config_file[6U] = p_config->voice_repeat;
-    s_config_file[7U] = p_config->display_repeat;
-    s_config_file[8U] = p_config->pir_enabled;
-    s_config_file[9U] = p_config->pir_item_number;
+    s_config_file[4U]  = CONFIG_VERSION;
+    s_config_file[5U]  = p_config->device_id;
+    s_config_file[6U]  = p_config->voice_repeat;
+    s_config_file[7U]  = p_config->display_repeat;
+    s_config_file[8U]  = p_config->pir_enabled;
+    s_config_file[9U]  = p_config->pir_item_number;
+    s_config_file[10U] = p_config->led_mode;
+    s_config_file[11U] = p_config->volume_level;
+    s_config_file[12U] = p_config->features;
 
     uint32_t offset = CONFIG_HEADER_BYTES;
     for (uint32_t i = 0U; i < CHECKPOINT_CONFIG_ITEM_COUNT; i++) {
@@ -97,7 +109,6 @@ static uint32_t config_encode(const checkpoint_config_t *p_config) {
 static uint8_t config_decode(checkpoint_config_t *p_config, const uint8_t *p_data, uint32_t size) {
     if ((size < CONFIG_MIN_BYTES) || (size > CONFIG_MAX_BYTES) ||
         (0 != memcmp(p_data, s_config_magic, CONFIG_MAGIC_BYTES)) ||
-        (CONFIG_VERSION != p_data[4U]) ||
         (0U == config_settings_valid(p_data[6U], p_data[7U], p_data[8U], p_data[9U]))) {
         return 0U;
     }
@@ -110,11 +121,17 @@ static uint8_t config_decode(checkpoint_config_t *p_config, const uint8_t *p_dat
         return 0U;
     }
 
-    uint32_t       offset                                    = CONFIG_HEADER_BYTES;
+    const uint8_t legacy = (CONFIG_VERSION_V1 == p_data[4U]);
+    if ((0U == legacy) && ((CONFIG_VERSION != p_data[4U]) ||
+                           (size < CONFIG_MIN_BYTES + CONFIG_HEADER_BYTES - CONFIG_HEADER_V1) ||
+                           (0U == config_outputs_valid(p_data[10U], p_data[11U], p_data[12U])))) {
+        return 0U;
+    }
+    uint32_t       offset = (0U != legacy) ? CONFIG_HEADER_V1 : CONFIG_HEADER_BYTES;
     uint16_t       lengths[CHECKPOINT_CONFIG_ITEM_COUNT][2U] = {0};
     uint32_t       offsets[CHECKPOINT_CONFIG_ITEM_COUNT][2U] = {0};
     const uint16_t limits[] = {CHECKPOINT_CONFIG_VOICE_TEXT_MAX_BYTES,
-                               CHECKPOINT_CONFIG_DISPLAY_TEXT_MAX_BYTES};
+                               (0U != legacy) ? 200U : CHECKPOINT_CONFIG_DISPLAY_TEXT_MAX_BYTES};
     for (uint32_t i = 0U; i < CHECKPOINT_CONFIG_ITEM_COUNT; i++) {
         for (uint32_t j = 0U; j < sizeof(limits) / sizeof(limits[0U]); j++) {
             if (CONFIG_LENGTH_BYTES > (end - offset)) {
@@ -141,6 +158,9 @@ static uint8_t config_decode(checkpoint_config_t *p_config, const uint8_t *p_dat
     p_config->display_repeat  = p_data[7U];
     p_config->pir_enabled     = p_data[8U];
     p_config->pir_item_number = p_data[9U];
+    p_config->led_mode        = (0U != legacy) ? CHECKPOINT_CONFIG_LED_MODE_DEFAULT : p_data[10U];
+    p_config->volume_level    = (0U != legacy) ? CHECKPOINT_CONFIG_VOLUME_DEFAULT : p_data[11U];
+    p_config->features        = (0U != legacy) ? CHECKPOINT_CONFIG_FEATURE_DEFAULT : p_data[12U];
     for (uint32_t i = 0U; i < CHECKPOINT_CONFIG_ITEM_COUNT; i++) {
         checkpoint_item_config_t *p_item = &p_config->items[i];
         p_item->voice_text_size          = lengths[i][0U];
@@ -237,12 +257,20 @@ storage_filesystem_service_ret_t checkpoint_config_storage_import(const uint8_t 
         return ret;
     }
 
-    const uint8_t saved_id = s_import_config.device_id;
+    const uint8_t saved_id       = s_import_config.device_id;
+    const uint8_t saved_led_mode = s_import_config.led_mode;
+    const uint8_t saved_volume   = s_import_config.volume_level;
+    const uint8_t saved_features = s_import_config.features;
     if (0U == config_decode(&s_import_config, p_data, size)) {
         return STORAGE_FILESYSTEM_SERVICE_RET_CORRUPT;
     }
     if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) {
         s_import_config.device_id = saved_id;
+        if (CONFIG_VERSION_V1 == p_data[4U]) {
+            s_import_config.led_mode     = saved_led_mode;
+            s_import_config.volume_level = saved_volume;
+            s_import_config.features     = saved_features;
+        }
     }
     return checkpoint_config_storage_save(&s_import_config);
 }

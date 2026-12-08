@@ -10,8 +10,7 @@
 #define LED_INDICATOR_APP_H
 
 #ifdef __cplusplus
-extern "C"
-{
+extern "C" {
 #endif
 
 /* Includes -----------------------------------------------------------------*/
@@ -21,7 +20,7 @@ extern "C"
 /* functions ----------------------------------------------------------------*/
 platform_err_t led_indicator_app_init(void);
 
-platform_err_t led_indicator_app_voice_start(void);
+platform_err_t led_indicator_app_voice_start(uint8_t fast);
 
 platform_err_t led_indicator_app_voice_stop(void);
 

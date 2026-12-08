@@ -39,10 +39,28 @@ static uint8_t                   g_comm_payload[COMM_PAYLOAD_BYTES];
 
 /* private functions --------------------------------------------------------*/
 /* Called only after checksum and payload validation. */
-static uint8_t
-comm_actions_handle(const proto_checkpoint_request_t *p_request) {
-    uint8_t item_number  = 1U;
-    uint8_t display_text = 0U;
+static uint8_t comm_actions_handle(const proto_checkpoint_request_t *p_request) {
+    uint8_t       item_number  = 1U;
+    uint8_t       display_text = 0U;
+    const uint8_t command      = p_request->command;
+    if (1U == p_request->length) {
+        const uint8_t value = p_request->p_payload[0U];
+        const uint8_t query = ((PROTO_CHECKPOINT_PIR_ENABLE == command) &&
+                               (PROTO_CHECKPOINT_PIR_QUERY == value)) ||
+                              ((PROTO_CHECKPOINT_QUERY == value) &&
+                               ((PROTO_CHECKPOINT_VOICE_REPEAT == command) ||
+                                (PROTO_CHECKPOINT_DISPLAY_REPEAT == command) ||
+                                (PROTO_CHECKPOINT_PLAY == command) ||
+                                (command >= PROTO_CHECKPOINT_PIR_ITEM)));
+        if (0U != query) {
+            uint8_t result = 0U;
+            return ((NULL != g_comm_actions.pf_setting_get) &&
+                    (PLATFORM_ERR_OK ==
+                     g_comm_actions.pf_setting_get(g_comm_actions.p_context, command, &result)))
+                       ? result
+                       : COMM_ACK_FAILED;
+        }
+    }
 
     switch (p_request->command) {
         case PROTO_CHECKPOINT_VOICE_1:
@@ -64,21 +82,17 @@ comm_actions_handle(const proto_checkpoint_request_t *p_request) {
             }
             break;
         case PROTO_CHECKPOINT_VOICE_REPEAT: {
-            platform_err_t
-                ret = g_comm_actions
-                          .pf_voice_repeat_set(g_comm_actions.p_context,
-                                               p_request->p_payload[0U]);
+            platform_err_t ret = g_comm_actions.pf_voice_repeat_set(g_comm_actions.p_context,
+                                                                    p_request->p_payload[0U]);
             return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
         }
         case PROTO_CHECKPOINT_DISPLAY_REPEAT: {
-            platform_err_t
-                ret = g_comm_actions
-                          .pf_display_repeat_set(g_comm_actions.p_context,
-                                                 p_request->p_payload[0U]);
+            platform_err_t ret = g_comm_actions.pf_display_repeat_set(g_comm_actions.p_context,
+                                                                      p_request->p_payload[0U]);
             return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
         }
         case PROTO_CHECKPOINT_PIR_ENABLE: {
-            const uint8_t        enabled = (0xFFU == p_request->p_payload[0U]) ? 1U : 0U;
+            const uint8_t        enabled = (0U != p_request->p_payload[0U]) ? 1U : 0U;
             const platform_err_t ret = g_comm_actions.pf_pir_enable_set(g_comm_actions.p_context,
                                                                         enabled);
             return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
@@ -88,15 +102,22 @@ comm_actions_handle(const proto_checkpoint_request_t *p_request) {
                                                                       p_request->p_payload[0U]);
             return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
         }
+        case PROTO_CHECKPOINT_LED_MODE:
+        case PROTO_CHECKPOINT_VOLUME:
+        case PROTO_CHECKPOINT_FEATURES:
+            return ((NULL != g_comm_actions.pf_output_setting_set) &&
+                    (PLATFORM_ERR_OK ==
+                     g_comm_actions.pf_output_setting_set(g_comm_actions.p_context, command,
+                                                          p_request->p_payload[0U])))
+                       ? COMM_ACK_OK
+                       : COMM_ACK_FAILED;
         case PROTO_CHECKPOINT_PLAY: {
-            item_number = p_request->p_payload[0U];
-            platform_err_t
-                ret = (0U == item_number)
-                          ? g_comm_actions.pf_stop(g_comm_actions.p_context)
-                          : g_comm_actions.pf_play(g_comm_actions.p_context,
-                                                   item_number);
-            plat_log_i("COMM voice enqueue: item=%u ret=%d",
-                       (unsigned int)item_number, (int)ret);
+            item_number        = p_request->p_payload[0U];
+            platform_err_t ret = (0U == item_number)
+                                     ? g_comm_actions.pf_stop(g_comm_actions.p_context)
+                                     : g_comm_actions.pf_play(g_comm_actions.p_context,
+                                                              item_number);
+            plat_log_i("COMM voice enqueue: item=%u ret=%d", (unsigned int)item_number, (int)ret);
             return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
         }
         default:
@@ -104,31 +125,24 @@ comm_actions_handle(const proto_checkpoint_request_t *p_request) {
             return COMM_ACK_OK;
     }
 
-    platform_err_t
-        ret = (0U != display_text)
-                  ? g_comm_actions.pf_display_set(g_comm_actions.p_context,
-                                                  item_number,
-                                                  p_request->p_payload,
-                                                  p_request->length)
-                  : g_comm_actions.pf_voice_set(g_comm_actions.p_context,
-                                                item_number,
-                                                p_request->p_payload,
-                                                p_request->length);
+    platform_err_t ret = (0U != display_text)
+                             ? g_comm_actions.pf_display_set(g_comm_actions.p_context, item_number,
+                                                             p_request->p_payload,
+                                                             p_request->length)
+                             : g_comm_actions.pf_voice_set(g_comm_actions.p_context, item_number,
+                                                           p_request->p_payload, p_request->length);
     return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
 }
 
-static void comm_handle_request(const proto_checkpoint_request_t *p_request,
-                                uint8_t                           checksum_ok) {
+static void comm_handle_request(const proto_checkpoint_request_t *p_request, uint8_t checksum_ok) {
     uint8_t reply[PROTO_CHECKPOINT_REPLY_SIZE];
 
     uint8_t status    = COMM_ACK_FAILED;
     uint8_t update_id = 0U;
-    if ((0U != checksum_ok) &&
-        (0U != proto_checkpoint_payload_valid(p_request))) {
+    if ((0U != checksum_ok) && (0U != proto_checkpoint_payload_valid(p_request))) {
         status = COMM_ACK_OK;
         if (PROTO_CHECKPOINT_DEVICE_ID == p_request->command) {
-            if ((COMM_QUERY_ID == p_request->id) &&
-                (COMM_QUERY_ID == p_request->p_payload[0U])) {
+            if ((COMM_QUERY_ID == p_request->id) && (COMM_QUERY_ID == p_request->p_payload[0U])) {
                 status = g_comm_parser.device_id;
             } else {
                 update_id = (uint8_t)(g_comm_parser.device_id != p_request->p_payload[0U]);
@@ -138,20 +152,17 @@ static void comm_handle_request(const proto_checkpoint_request_t *p_request,
         }
     }
 
-    size_t size = proto_checkpoint_encode_reply(reply, sizeof(reply),
-                                                p_request->id,
+    size_t size = proto_checkpoint_encode_reply(reply, sizeof(reply), p_request->id,
                                                 p_request->command, status);
     if (0U == size) {
-        plat_log_e("COMM reply encode failed: cmd=%02X",
-                   (unsigned int)p_request->command);
+        plat_log_e("COMM reply encode failed: cmd=%02X", (unsigned int)p_request->command);
         return;
     }
 
-    platform_err_t ret = g_comm_io.pf_send(reply, (uint16_t)size,
-                                           COMM_TX_TIMEOUT_MS);
+    platform_err_t ret = g_comm_io.pf_send(reply, (uint16_t)size, COMM_TX_TIMEOUT_MS);
     if (PLATFORM_ERR_OK != ret) {
-        plat_log_e("COMM reply send failed: cmd=%02X ret=%d",
-                   (unsigned int)p_request->command, (int)ret);
+        plat_log_e("COMM reply send failed: cmd=%02X ret=%d", (unsigned int)p_request->command,
+                   (int)ret);
         return;
     }
 
@@ -165,10 +176,9 @@ static void comm_handle_request(const proto_checkpoint_request_t *p_request,
                    (unsigned int)g_comm_parser.device_id);
     }
 
-    plat_log_i(
-        "COMM reply sent: id=%02X cmd=%02X data=%02X stack_free=%lu words",
-        (unsigned int)p_request->id, (unsigned int)p_request->command,
-        (unsigned int)status, (unsigned long)uxTaskGetStackHighWaterMark(NULL));
+    plat_log_i("COMM reply sent: id=%02X cmd=%02X data=%02X stack_free=%lu words",
+               (unsigned int)p_request->id, (unsigned int)p_request->command, (unsigned int)status,
+               (unsigned long)uxTaskGetStackHighWaterMark(NULL));
 }
 
 static void comm_feed_bytes(const uint8_t *p_data, uint16_t size) {
@@ -176,8 +186,7 @@ static void comm_feed_bytes(const uint8_t *p_data, uint16_t size) {
     uint8_t                    invalid = 0U;
 
     for (uint16_t i = 0U; i < size; i++) {
-        proto_checkpoint_result_t result = proto_checkpoint_feed(&g_comm_parser,
-                                                                 p_data[i],
+        proto_checkpoint_result_t result = proto_checkpoint_feed(&g_comm_parser, p_data[i],
                                                                  &request);
         if (PROTO_CHECKPOINT_FRAME == result) {
             comm_handle_request(&request, 1U);
@@ -186,8 +195,8 @@ static void comm_feed_bytes(const uint8_t *p_data, uint16_t size) {
                        (unsigned int)request.length);
         } else if (PROTO_CHECKPOINT_BAD_CHECKSUM == result) {
             comm_handle_request(&request, 0U);
-            plat_log_w("COMM RX bad checksum: id=%02X cmd=%02X",
-                       (unsigned int)request.id, (unsigned int)request.command);
+            plat_log_w("COMM RX bad checksum: id=%02X cmd=%02X", (unsigned int)request.id,
+                       (unsigned int)request.command);
         } else if (PROTO_CHECKPOINT_INVALID == result) {
             invalid = 1U;
         }
@@ -244,24 +253,22 @@ static void comm_task(void *p_parameter) {
 /* exported functions -------------------------------------------------------*/
 platform_err_t comm_app_init(const comm_app_io_t      *p_io,
                              const comm_app_actions_t *p_actions,
-                             uint8_t initial_device_id) {
-    if ((NULL == p_io) || (NULL == p_io->pf_init) ||
-        (NULL == p_io->pf_receive) || (NULL == p_io->pf_send) ||
-        (NULL == p_io->pf_get_rx_progress) ||
-        (NULL == p_actions) || (NULL == p_actions->pf_voice_set) ||
-        (NULL == p_actions->pf_voice_repeat_set) ||
-        (NULL == p_actions->pf_display_repeat_set) ||
-        (NULL == p_actions->pf_display_set) || (NULL == p_actions->pf_play) ||
-        (NULL == p_actions->pf_stop) || (NULL == p_actions->pf_pir_enable_set) ||
-        (NULL == p_actions->pf_pir_item_set) || (NULL == p_actions->pf_pir_poll)) {
+                             uint8_t                   initial_device_id) {
+    if ((NULL == p_io) || (NULL == p_io->pf_init) || (NULL == p_io->pf_receive) ||
+        (NULL == p_io->pf_send) || (NULL == p_io->pf_get_rx_progress) || (NULL == p_actions) ||
+        (NULL == p_actions->pf_voice_set) || (NULL == p_actions->pf_voice_repeat_set) ||
+        (NULL == p_actions->pf_display_repeat_set) || (NULL == p_actions->pf_display_set) ||
+        (NULL == p_actions->pf_play) || (NULL == p_actions->pf_stop) ||
+        (NULL == p_actions->pf_pir_enable_set) || (NULL == p_actions->pf_pir_item_set) ||
+        (NULL == p_actions->pf_pir_poll)) {
         return PLATFORM_ERR_PARAM;
     }
     if (NULL != g_comm_task) {
         return PLATFORM_ERR_OK;
     }
 
-    if (0U == proto_checkpoint_init(&g_comm_parser, initial_device_id,
-                                    g_comm_payload, sizeof(g_comm_payload))) {
+    if (0U == proto_checkpoint_init(&g_comm_parser, initial_device_id, g_comm_payload,
+                                    sizeof(g_comm_payload))) {
         return PLATFORM_ERR_PARAM;
     }
     platform_err_t ret = p_io->pf_init();
@@ -270,9 +277,8 @@ platform_err_t comm_app_init(const comm_app_io_t      *p_io,
     }
     g_comm_io      = *p_io;
     g_comm_actions = *p_actions;
-    g_comm_task = xTaskCreateStatic(comm_task, "COMM", COMM_STACK_WORDS, NULL,
-                                    tskIDLE_PRIORITY, g_comm_stack,
-                                    &g_comm_task_control);
+    g_comm_task    = xTaskCreateStatic(comm_task, "COMM", COMM_STACK_WORDS, NULL, tskIDLE_PRIORITY,
+                                       g_comm_stack, &g_comm_task_control);
     return (NULL != g_comm_task) ? PLATFORM_ERR_OK : PLATFORM_ERR_HW;
 }
 

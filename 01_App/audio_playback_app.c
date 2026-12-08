@@ -19,6 +19,7 @@
 #include "audio_import_app.h"
 #include "audio_pcm_block.h"
 #include "audio_player_service.h"
+#include "checkpoint_config.h"
 #include "mp3_decoder_service.h"
 #include "plat_log.h"
 #include "plat_sys.h"
@@ -77,6 +78,7 @@ typedef struct AUDIO_APP_PLAYER_COMMAND_T
     uint16_t                        voice_text_size;
     uint16_t                        caption_size;
     uint8_t                         caption_cycles;
+    uint8_t                         voice_only;
     uint8_t                         voice_repeat_count;
     uint8_t                         emergency_active;
     uint32_t                        sd_generation;
@@ -106,6 +108,7 @@ typedef struct AUDIO_APP_PLAYER_RUNTIME_T {
     uint8_t                    sd_active;
     uint32_t                   sd_generation;
     audio_playback_origin_t    active_origin;
+    uint8_t                    active_voice_only;
     audio_app_player_command_t replacement;
     uint8_t                    replacement_pending;
     uint8_t                    emergency_active;
@@ -152,6 +155,10 @@ static QueueHandle_t audio_app_decode_command_queue;
 /* Dedicated to voice TX so waiting never consumes the player's other notifications. */
 static StaticSemaphore_t s_audio_app_voice_tx_control;
 static SemaphoreHandle_t p_audio_app_voice_tx_done;
+static uint8_t s_output_features = CHECKPOINT_CONFIG_FEATURE_DEFAULT;
+static uint8_t s_output_led_mode = CHECKPOINT_CONFIG_LED_MODE_DEFAULT;
+static uint8_t s_active_features;
+static uint8_t s_active_led_mode;
 static TaskHandle_t  audio_app_player_task_handle;
 static TaskHandle_t  audio_app_decoder_task_handle;
 static volatile uint8_t audio_app_ignore_output_events;
@@ -902,15 +909,16 @@ static void audio_app_voice_synthesis_request_handle(
                    (unsigned int)((0U == p_command->voice_repeat_count)
                                       ? 1U
                                       : p_command->voice_repeat_count));
-        if (0U == p_command->caption_size) {
-            presentation_ret = voice_presentation_app_start(p_active_voice->text,
-                                                            p_command->voice_text_size,
-                                                            p_command->caption_cycles);
-        } else {
-            presentation_ret = voice_presentation_app_start(p_active_voice->caption,
-                                                            p_command->caption_size,
-                                                            p_command->caption_cycles);
+        if (0U != p_command->voice_only) {
+            return;
         }
+        const uint8_t has_caption = (0U != p_command->caption_size);
+        presentation_ret = voice_presentation_app_start(
+            has_caption ? p_active_voice->caption : p_active_voice->text,
+            has_caption ? p_command->caption_size : p_command->voice_text_size,
+            p_command->caption_cycles,
+            (0U != (s_active_features & CHECKPOINT_CONFIG_FEATURE_DISPLAY)),
+            (0U != (s_active_features & CHECKPOINT_CONFIG_FEATURE_LED)), s_active_led_mode);
         if(PLATFORM_ERR_OK != presentation_ret)
         {
             plat_log_e("Voice presentation start failed, ret=%d",
@@ -1030,6 +1038,13 @@ static void audio_app_play_start(const audio_app_player_command_t *p_command,
         p_runtime->voice_idle_unconfirmed = 0U;
     }
     p_runtime->active_origin = p_command->origin;
+    p_runtime->active_voice_only = p_command->voice_only;
+    taskENTER_CRITICAL();
+    s_active_features = s_output_features;
+    s_active_led_mode = s_output_led_mode;
+    taskEXIT_CRITICAL();
+    audio_app_player_service.speaker_disabled =
+        (0U == (s_active_features & CHECKPOINT_CONFIG_FEATURE_SPEAKER));
     if (AUDIO_APP_PLAYER_COMMAND_PLAY_MP3 == p_command->type) {
         audio_app_mp3_request_handle(p_command, p_runtime);
     } else {
@@ -1047,6 +1062,10 @@ static void audio_app_play_handle(const audio_app_player_command_t *p_command,
         return;
     }
     if (0U == p_runtime->replacement_pending && AUDIO_PLAYER_SERVICE_STATE_IDLE == state) {
+        if ((0U != p_command->voice_only) && (0U != voice_presentation_app_is_active())) {
+            audio_app_play_reject(p_command, PLATFORM_ERR_BUSY);
+            return;
+        }
         audio_app_play_start(p_command, p_runtime);
         return;
     }
@@ -1054,8 +1073,9 @@ static void audio_app_play_handle(const audio_app_player_command_t *p_command,
     const audio_playback_origin_t owner = (0U != p_runtime->replacement_pending)
                                               ? p_runtime->replacement.origin
                                               : p_runtime->active_origin;
-    /* Leave local menu prompts and board tests on the legacy busy policy. */
-    if (AUDIO_PLAYBACK_ORIGIN_LOCAL == owner ||
+    /* Keep menu prompts and board tests protected; volume feedback can yield. */
+    if ((AUDIO_PLAYBACK_ORIGIN_LOCAL == owner &&
+         ((0U != p_runtime->replacement_pending) || (0U == p_runtime->active_voice_only))) ||
         s_origin_priority[p_command->origin] <= s_origin_priority[owner]) {
         audio_app_play_reject(p_command, PLATFORM_ERR_BUSY);
         return;
@@ -1712,6 +1732,7 @@ platform_err_t audio_playback_app_voice_request(
     command.voice_text_size    = p_request->text_size;
     command.caption_size       = p_request->caption_size;
     command.caption_cycles     = p_request->caption_cycles;
+    command.voice_only         = p_request->voice_only;
     command.voice_repeat_count = p_request->repeat_count;
     command.origin             = p_request->origin;
     command.voice_slot         = slot;
@@ -1733,6 +1754,7 @@ audio_playback_app_voice_speak(bsp_voice_synthesis_encoding_t encoding,
         .p_text       = p_text,
         .text_size    = text_size,
         .repeat_count = 1U,
+        .voice_only   = 1U,
     };
 
     return audio_playback_app_voice_request(&request);
@@ -1756,6 +1778,24 @@ platform_err_t audio_playback_app_stop(void) {
                       AUDIO_APP_PLAYER_NOTIFY_COMMAND,
                       eSetBits);
     return PLATFORM_ERR_OK;
+}
+
+void audio_playback_app_outputs_set(uint8_t features, uint8_t led_mode) {
+    taskENTER_CRITICAL();
+    s_output_features = features;
+    s_output_led_mode = led_mode;
+    taskEXIT_CRITICAL();
+}
+
+uint8_t audio_playback_app_is_playing(void) {
+    taskENTER_CRITICAL();
+    const audio_player_service_state_t state =
+        audio_player_service_state_get(&audio_app_player_service);
+    taskEXIT_CRITICAL();
+    return (AUDIO_PLAYER_SERVICE_STATE_PREPARING == state) ||
+           (AUDIO_PLAYER_SERVICE_STATE_PLAYING_CS4344 == state) ||
+           (AUDIO_PLAYER_SERVICE_STATE_PLAYING_VOICE_SYNTHESIS == state) ||
+           (AUDIO_PLAYER_SERVICE_STATE_EMERGENCY == state);
 }
 
 platform_err_t audio_playback_app_emergency_set(uint8_t is_active)

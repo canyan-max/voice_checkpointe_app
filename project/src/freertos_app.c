@@ -76,6 +76,12 @@ static uint32_t s_checkpoint_save_wait_ms;
 
 /* private user code ---------------------------------------------------------*/
 /* add user code begin 0 */
+_Static_assert(PROTO_CHECKPOINT_DISPLAY_TEXT_MAX_BYTES == CHECKPOINT_CONFIG_DISPLAY_TEXT_MAX_BYTES,
+               "Protocol and configuration caption limits must match");
+_Static_assert(AUDIO_PLAYBACK_APP_CAPTION_MAX_BYTES >= CHECKPOINT_CONFIG_DISPLAY_TEXT_MAX_BYTES,
+               "Playback caption capacity is too small");
+_Static_assert(PROTO_CHECKPOINT_VOLUME_MAX == CHECKPOINT_CONFIG_VOLUME_MAX,
+               "Protocol and configuration volume limits must match");
 
 static uint8_t checkpoint_qspi_try_lock(void);
 static void checkpoint_qspi_unlock(void);
@@ -100,6 +106,9 @@ static void checkpoint_storage_init(void)
   s_checkpoint_config.display_repeat = CHECKPOINT_CONFIG_DISPLAY_REPEAT_DEFAULT;
   s_checkpoint_config.pir_enabled = CHECKPOINT_CONFIG_PIR_ENABLED_DEFAULT;
   s_checkpoint_config.pir_item_number = CHECKPOINT_CONFIG_PIR_ITEM_DEFAULT;
+  s_checkpoint_config.led_mode = CHECKPOINT_CONFIG_LED_MODE_DEFAULT;
+  s_checkpoint_config.volume_level = CHECKPOINT_CONFIG_VOLUME_DEFAULT;
+  s_checkpoint_config.features = CHECKPOINT_CONFIG_FEATURE_DEFAULT;
   uint8_t formatted = 0U;
   storage_filesystem_service_ret_t ret =
       storage_filesystem_service_init(CHECKPOINT_FLASH_TIMEOUT_MS, &formatted);
@@ -150,7 +159,15 @@ static void checkpoint_comm_device_id_changed(void *p_context, uint8_t device_id
 
 static void checkpoint_comm_config_poll(void *p_context)
 {
-  const checkpoint_config_t *p_config = p_context;
+  checkpoint_config_t *p_config = p_context;
+  uint8_t volume_level = 0U;
+  if ((NULL != p_config) && (0U != s_checkpoint_storage_ready) &&
+      (PLATFORM_ERR_OK == board_poll_app_volume_get(&volume_level)) &&
+      (p_config->volume_level != volume_level))
+  {
+    p_config->volume_level = volume_level;
+    (void)checkpoint_config_mark_changed(PLATFORM_ERR_OK);
+  }
   if((NULL == p_config) || (0U == s_checkpoint_save_pending))
   {
     return;
@@ -304,6 +321,70 @@ static platform_err_t checkpoint_comm_pir_enable_set(void *p_context, uint8_t en
 static platform_err_t checkpoint_comm_pir_item_set(void *p_context, uint8_t item_number)
 {
   return checkpoint_config_mark_changed(checkpoint_config_pir_item_set(p_context, item_number));
+}
+
+static platform_err_t checkpoint_comm_setting_get(void *p_context, uint8_t command,
+                                                  uint8_t *p_value)
+{
+  const checkpoint_config_t *p_config = p_context;
+  if ((NULL == p_config) || (NULL == p_value))
+  {
+    return PLATFORM_ERR_PARAM;
+  }
+  switch (command)
+  {
+    case PROTO_CHECKPOINT_PIR_ENABLE: *p_value = p_config->pir_enabled; break;
+    case PROTO_CHECKPOINT_PIR_ITEM: *p_value = p_config->pir_item_number; break;
+    case PROTO_CHECKPOINT_VOICE_REPEAT: *p_value = p_config->voice_repeat; break;
+    case PROTO_CHECKPOINT_DISPLAY_REPEAT: *p_value = p_config->display_repeat; break;
+    case PROTO_CHECKPOINT_PLAY: *p_value = audio_playback_app_is_playing(); break;
+    case PROTO_CHECKPOINT_LED_MODE: *p_value = p_config->led_mode; break;
+    case PROTO_CHECKPOINT_VOLUME: return board_poll_app_volume_get(p_value);
+    case PROTO_CHECKPOINT_FEATURES: *p_value = p_config->features; break;
+    default: return PLATFORM_ERR_PARAM;
+  }
+  return PLATFORM_ERR_OK;
+}
+
+static platform_err_t checkpoint_comm_output_setting_set(void *p_context, uint8_t command,
+                                                         uint8_t value)
+{
+  checkpoint_config_t *p_config = p_context;
+  if (NULL == p_config)
+  {
+    return PLATFORM_ERR_PARAM;
+  }
+  switch (command)
+  {
+    case PROTO_CHECKPOINT_LED_MODE:
+      if (value > 1U)
+      {
+        return PLATFORM_ERR_PARAM;
+      }
+      p_config->led_mode = value;
+      break;
+    case PROTO_CHECKPOINT_VOLUME:
+    {
+      const platform_err_t ret = board_poll_app_volume_set(value);
+      if (PLATFORM_ERR_OK != ret)
+      {
+        return ret;
+      }
+      p_config->volume_level = value;
+      break;
+    }
+    case PROTO_CHECKPOINT_FEATURES:
+      if (value > 0x0FU)
+      {
+        return PLATFORM_ERR_PARAM;
+      }
+      p_config->features = (uint8_t)(value & CHECKPOINT_CONFIG_FEATURE_DEFAULT);
+      break;
+    default:
+      return PLATFORM_ERR_PARAM;
+  }
+  audio_playback_app_outputs_set(p_config->features, p_config->led_mode);
+  return checkpoint_config_mark_changed(PLATFORM_ERR_OK);
 }
 
 static void checkpoint_comm_pir_poll(void *p_context)
@@ -568,7 +649,8 @@ void start_or_test_f(void *pvParameters)
              (int)sd_card_presence_app_init());
   sd_card_presence_app_poll();
   plat_log_i("Audio MP3 application start, log_init=%d", (int32_t)log_ret);
-  board_poll_app_prepare();
+  board_poll_app_prepare(s_checkpoint_config.volume_level);
+  audio_playback_app_outputs_set(s_checkpoint_config.features, s_checkpoint_config.led_mode);
   const platform_err_t presentation_ret = voice_presentation_app_init();
   plat_log_i("Voice presentation app init=%d, idle display/LEDs=off",
              (int32_t)presentation_ret);
@@ -597,6 +679,8 @@ void start_or_test_f(void *pvParameters)
       .pf_stop = checkpoint_comm_stop,
       .pf_pir_enable_set = checkpoint_comm_pir_enable_set,
       .pf_pir_item_set = checkpoint_comm_pir_item_set,
+      .pf_setting_get = checkpoint_comm_setting_get,
+      .pf_output_setting_set = checkpoint_comm_output_setting_set,
       .pf_pir_poll = checkpoint_comm_pir_poll,
       .pf_device_id_changed = checkpoint_comm_device_id_changed,
       .pf_config_poll = checkpoint_comm_config_poll

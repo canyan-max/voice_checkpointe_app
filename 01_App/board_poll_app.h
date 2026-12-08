@@ -14,6 +14,7 @@
 /* includes -------------------------------------------------------------------------------------*/
 #include <stdint.h>
 #include <stddef.h>
+#include "plat_error.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,7 +28,10 @@ typedef void (*board_poll_hook_t)(void);
 
 /* function  ------------------------------------------------------------------------------------*/
 /* Prepare board volume before audio startup. Call only from startup. */
-void board_poll_app_prepare(void);
+void board_poll_app_prepare(uint8_t volume_level);
+/* Both COMM and the keys use the same serialized volume instance. */
+platform_err_t board_poll_app_volume_set(uint8_t level);
+platform_err_t board_poll_app_volume_get(uint8_t *p_level);
 
 /* Startup only, after preparing volume and starting the media App.
  * The optional diagnostic hook runs on the poll task. */

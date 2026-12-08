@@ -9,6 +9,7 @@
 
 /* includes -------------------------------------------------------------------------------------*/
 #include "FreeRTOS.h"
+#include "semphr.h"
 #include "task.h"
 #include "board_poll_app.h"
 #include "audio_playback_app.h"
@@ -51,6 +52,8 @@ static button_t               s_buttons[BOARD_POLL_KEY_COUNT];
 static uint8_t                s_button_ready[BOARD_POLL_KEY_COUNT];
 static uint8_t                s_gpio_error_logged[BOARD_POLL_KEY_COUNT];
 static audio_volume_service_t s_volume_service;
+static StaticSemaphore_t      s_volume_lock_storage;
+static SemaphoreHandle_t      s_volume_lock;
 static uint8_t                s_volume_ready;
 static uint8_t                s_volume_level = AUDIO_VOLUME_SERVICE_LEVEL_DEFAULT;
 
@@ -58,19 +61,58 @@ static uint8_t                s_volume_level = AUDIO_VOLUME_SERVICE_LEVEL_DEFAUL
 static platform_err_t board_poll_volume_init(void) {
     platform_err_t ret = audio_volume_service_init(&s_volume_service, BOARD_POLL_I2C_TIMEOUT_MS);
     if (PLATFORM_ERR_OK == ret) {
-        ret = audio_volume_service_level_get(&s_volume_service, &s_volume_level);
+        ret = audio_volume_service_level_set(&s_volume_service, s_volume_level,
+                                             BOARD_POLL_I2C_TIMEOUT_MS);
     }
     s_volume_ready = (PLATFORM_ERR_OK == ret);
     return ret;
 }
 
+static void board_poll_volume_announce(uint8_t level) {
+    /* GBK for 零 through 九; construct ordinary Chinese numbers (e.g. 三十一). */
+    static const uint8_t digits[][2] = {
+        {0xC1U, 0xE3U}, {0xD2U, 0xBBU}, {0xB6U, 0xFEU}, {0xC8U, 0xFDU}, {0xCBU, 0xC4U},
+        {0xCEU, 0xE5U}, {0xC1U, 0xF9U}, {0xC6U, 0xDFU}, {0xB0U, 0xCBU}, {0xBEU, 0xC5U},
+    };
+    uint8_t  text[10U] = {0xD2U, 0xF4U, 0xC1U, 0xBFU}; /* 音量 */
+    uint16_t size      = 4U;
+
+    if (level > AUDIO_VOLUME_SERVICE_LEVEL_MAX) {
+        return;
+    }
+    const uint8_t tens = level / 10U;
+    const uint8_t ones = level % 10U;
+    if (tens > 1U) {
+        text[size++] = digits[tens][0U];
+        text[size++] = digits[tens][1U];
+    }
+    if (0U != tens) {
+        text[size++] = 0xCAU; /* 十 */
+        text[size++] = 0xAEU;
+    }
+    if ((0U == tens) || (0U != ones)) {
+        text[size++] = digits[ones][0U];
+        text[size++] = digits[ones][1U];
+    }
+
+    const platform_err_t ret = audio_playback_app_voice_speak(BSP_VOICE_SYNTHESIS_ENCODING_GBK,
+                                                              text, size);
+    if ((PLATFORM_ERR_OK != ret) && (PLATFORM_ERR_BUSY != ret)) {
+        plat_log_w("Audio volume prompt not queued: ret=%d", (int)ret);
+    }
+}
+
 static void board_poll_volume_step(uint8_t index) {
+    if ((NULL == s_volume_lock) || (pdTRUE != xSemaphoreTake(s_volume_lock, 0U))) {
+        return;
+    }
     if (0U == s_volume_ready) {
         const platform_err_t ret = board_poll_volume_init();
         plat_log_i("SW%u audio volume retry init ret=%d, volume level=%u",
                    (unsigned int)(index + BOARD_POLL_FIRST_SW), (int)ret,
                    (unsigned int)s_volume_level);
         if (PLATFORM_ERR_OK != ret) {
+            (void)xSemaphoreGive(s_volume_lock);
             return;
         }
     }
@@ -83,9 +125,14 @@ static void board_poll_volume_step(uint8_t index) {
     if (PLATFORM_ERR_OK != ret) {
         s_volume_ready = 0U;
     }
+    const uint8_t level = s_volume_level;
+    (void)xSemaphoreGive(s_volume_lock);
     plat_log_i("SW%u audio volume step=%d ret=%d, volume level=%u",
                (unsigned int)(index + BOARD_POLL_FIRST_SW), (int)step, (int)ret,
-               (unsigned int)s_volume_level);
+               (unsigned int)level);
+    if (PLATFORM_ERR_OK == ret) {
+        board_poll_volume_announce(level);
+    }
 }
 
 static void board_poll_dispatch_key(uint8_t index, button_event_t event, uint32_t now_ms) {
@@ -179,13 +226,47 @@ static void board_poll_task(void *p_context) {
 }
 
 /* exported functions ---------------------------------------------------------------------------*/
-void board_poll_app_prepare(void) {
+void board_poll_app_prepare(uint8_t volume_level) {
     plat_log_i("Board keys: SW3/SW4 click=volume, "
                "hold SW3=media import selection, hold SW4=OTA selection");
     plat_log_i("Board keys: double-click SW3=QSPI MP3 id 1, SW4=id 2");
-    const platform_err_t ret = board_poll_volume_init();
+    s_volume_level           = volume_level;
+    s_volume_lock            = xSemaphoreCreateMutexStatic(&s_volume_lock_storage);
+    const platform_err_t ret = (NULL != s_volume_lock) ? board_poll_volume_init() : PLATFORM_ERR_HW;
     plat_log_i("Audio volume service init ret=%d, volume level=%u", (int)ret,
                (unsigned int)s_volume_level);
+}
+
+platform_err_t board_poll_app_volume_set(uint8_t level) {
+    if (level > AUDIO_VOLUME_SERVICE_LEVEL_MAX) {
+        return PLATFORM_ERR_PARAM;
+    }
+    if ((NULL == s_volume_lock) || (pdTRUE != xSemaphoreTake(s_volume_lock, 0U))) {
+        return PLATFORM_ERR_BUSY;
+    }
+    platform_err_t ret = (0U != s_volume_ready) ? PLATFORM_ERR_OK : board_poll_volume_init();
+    if (PLATFORM_ERR_OK == ret) {
+        ret = audio_volume_service_level_set(&s_volume_service, level, BOARD_POLL_I2C_TIMEOUT_MS);
+        if (PLATFORM_ERR_OK == ret) {
+            s_volume_level = level;
+        } else {
+            s_volume_ready = 0U;
+        }
+    }
+    (void)xSemaphoreGive(s_volume_lock);
+    return ret;
+}
+
+platform_err_t board_poll_app_volume_get(uint8_t *p_level) {
+    if (NULL == p_level) {
+        return PLATFORM_ERR_PARAM;
+    }
+    if ((NULL == s_volume_lock) || (pdTRUE != xSemaphoreTake(s_volume_lock, 0U))) {
+        return PLATFORM_ERR_BUSY;
+    }
+    const platform_err_t ret = audio_volume_service_level_get(&s_volume_service, p_level);
+    (void)xSemaphoreGive(s_volume_lock);
+    return ret;
 }
 
 uint8_t board_poll_app_start(board_poll_hook_t pf_gpio_poll) {

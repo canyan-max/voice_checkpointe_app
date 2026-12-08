@@ -31,6 +31,9 @@ platform_err_t audio_volume_service_step(audio_volume_service_t *p_service,
                                          uint32_t                timeout_ms,
                                          uint8_t                *p_level);
 
+platform_err_t audio_volume_service_level_set(audio_volume_service_t *p_service,
+                                              uint8_t                 level,
+                                              uint32_t                timeout_ms);
 platform_err_t audio_volume_service_level_get(const audio_volume_service_t *p_service,
                                               uint8_t                      *p_level);
 
