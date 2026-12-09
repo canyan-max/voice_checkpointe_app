@@ -858,6 +858,26 @@
           <GroupName>02_Service</GroupName>
           <Files>
             <File>
+              <FileName>comm_protocol_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\02_Service\comm_protocol_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>comm_protocol_service.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\02_Service\comm_protocol_service.h</FilePath>
+            </File>
+            <File>
+              <FileName>energy_register_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\02_Service\energy_register_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>energy_register_service.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\02_Service\energy_register_service.h</FilePath>
+            </File>
+            <File>
               <FileName>camera_power_service.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\02_Service\camera_power_service.c</FilePath>
@@ -1341,6 +1361,36 @@
               <FileName>proto_checkpoint.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\06_Component\Protocol\proto_checkpoint.c</FilePath>
+            </File>
+            <File>
+              <FileName>proto_config.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\06_Component\Protocol\proto_config.h</FilePath>
+            </File>
+            <File>
+              <FileName>proto_config.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\06_Component\Protocol\proto_config.c</FilePath>
+            </File>
+            <File>
+              <FileName>proto_rx.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\06_Component\Protocol\proto_rx.h</FilePath>
+            </File>
+            <File>
+              <FileName>proto_rx.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\06_Component\Protocol\proto_rx.c</FilePath>
+            </File>
+            <File>
+              <FileName>proto_modbus.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\06_Component\Protocol\proto_modbus.h</FilePath>
+            </File>
+            <File>
+              <FileName>proto_modbus.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\06_Component\Protocol\proto_modbus.c</FilePath>
             </File>
           </Files>
         </Group>

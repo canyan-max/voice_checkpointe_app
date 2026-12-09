@@ -14,6 +14,8 @@
 /* includes -----------------------------------------------------------------*/
 #include <stdint.h>
 #include <stddef.h>
+#include "comm_protocol_service.h"
+#include "energy_register_service.h"
 #include "plat_error.h"
 
 #ifdef __cplusplus
@@ -31,39 +33,24 @@ typedef struct COMM_APP_IO_T {
     platform_err_t (*pf_get_rx_progress)(uint16_t *p_progress);
 } comm_app_io_t;
 
-/* Synchronous callbacks on the COMM task. Any hardware access must be bounded. The payload is
- * borrowed until the callback returns; copy it if it needs to be retained. */
-typedef struct COMM_APP_ACTIONS_T {
-    void *p_context;
-    platform_err_t (*pf_voice_set)(void          *p_context,
-                                   uint8_t        item_number,
-                                   const uint8_t *p_text,
-                                   uint16_t       text_size);
-    platform_err_t (*pf_voice_repeat_set)(void *p_context, uint8_t repeat_count);
-    platform_err_t (*pf_display_repeat_set)(void *p_context, uint8_t repeat_count);
-    platform_err_t (*pf_display_set)(void          *p_context,
-                                     uint8_t        item_number,
-                                     const uint8_t *p_text,
-                                     uint16_t       text_size);
-    platform_err_t (*pf_play)(void *p_context, uint8_t item_number);
-    platform_err_t (*pf_stop)(void *p_context);
-    platform_err_t (*pf_pir_enable_set)(void *p_context, uint8_t enabled);
-    platform_err_t (*pf_pir_item_set)(void *p_context, uint8_t item_number);
-    platform_err_t (*pf_setting_get)(void *p_context, uint8_t command, uint8_t *p_value);
-    platform_err_t (*pf_output_setting_set)(void *p_context, uint8_t command, uint8_t value);
-    void (*pf_device_id_changed)(void *p_context, uint8_t device_id);
-    /* Optional periodic work after handling received bytes. */
-    void (*pf_config_poll)(void *p_context);
-} comm_app_actions_t;
-
 /* variables ----------------------------------------------------------------*/
 
 /* function -----------------------------------------------------------------*/
 
-/* Copies both tables. The referenced context must outlive the task. */
-platform_err_t comm_app_init(const comm_app_io_t      *p_io,
-                             const comm_app_actions_t *p_actions,
-                             uint8_t                   initial_device_id);
+/* Copies both tables. Any referenced context must outlive the task.
+ * The App binds its own Modbus register reader.
+ * Optional periodic work runs after the receive step. */
+platform_err_t comm_app_init(const comm_app_io_t           *p_io,
+                             const comm_protocol_actions_t *p_actions,
+                             uint8_t                        initial_device_id,
+                             void (*pf_periodic)(void));
+
+/* Publish one complete sample from task context after a successful acquisition. */
+void comm_app_pv_publish(const energy_pv_sample_t *p_sample);
+void comm_app_bms_publish(const energy_bms_sample_t *p_sample);
+
+/* Bind the optional second transport before starting the existing COMM task. */
+platform_err_t comm_app_master_init(const comm_app_io_t *p_io);
 
 #ifdef __cplusplus
 }

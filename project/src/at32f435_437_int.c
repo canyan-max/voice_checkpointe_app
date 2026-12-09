@@ -306,6 +306,7 @@ void USART1_IRQHandler(void)
 void USART2_IRQHandler(void)
 {
   /* add user code begin USART2_IRQ 0 */
+  plat_uart_rx_irq_handler(BOARD_UART_RS485_MASTER);
   /* add user code end USART2_IRQ 0 */
 
   if(usart_interrupt_flag_get(USART2, USART_IDLEF_FLAG) != RESET)
@@ -402,6 +403,7 @@ void UART4_IRQHandler(void)
 void DMA1_Channel1_IRQHandler(void)
 {
   /* add user code begin DMA1_Channel1_IRQ 0 */
+  plat_uart_rx_dma_irq_handler(BOARD_UART_RS485_MASTER);
   /* add user code end DMA1_Channel1_IRQ 0 */
 
   if(dma_interrupt_flag_get(DMA1_FDT1_FLAG) != RESET)

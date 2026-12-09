@@ -72,11 +72,11 @@ void wk_gpio_config(void)
   gpio_bits_set(GPIOA, PIR_POWER_PA5_PIN | E27_POWEREN_PA11_PIN | SPI3GT_CS_PA15_PIN);
   gpio_bits_reset(GPIOD, HUB_R1_PD8_PIN | HUB_G1_PD9_PIN | HUB_B1_PD10_PIN | HUB_R2_PD11_PIN | HUB_G2_PD12_PIN | 
                   HUB_B2_PD13_PIN | HUB_SCK_PD15_PIN | HUB_A_PD0_PIN | HUB_B_PD1_PIN | HUB_C_PD2_PIN | 
-                  HUB_D_PD3_PIN | RS4852_RXEN_PD4_PIN | HUB_LAT_PD5_PIN);
+                  HUB_D_PD3_PIN | HUB_LAT_PD5_PIN);
   gpio_bits_reset(GPIOC, HUB_OE_PC6_PIN | LED_OUT_R_PC7_PIN | LED_OUT_B_PC8_PIN);
   gpio_bits_set(LED_POWER_CS_PC9_GPIO_PORT, LED_POWER_CS_PC9_PIN);
   gpio_bits_reset(RS485_RXEN_PA12_GPIO_PORT, RS485_RXEN_PA12_PIN);
-  gpio_bits_set(HUB_OE245_PD6_GPIO_PORT, HUB_OE245_PD6_PIN);
+  gpio_bits_set(GPIOD, RS4852_RXEN_PD4_PIN | HUB_OE245_PD6_PIN);
   gpio_bits_set(GPIOB, ALARM_OUT_PB7_PIN | TTS_RST_PB9_PIN);
 
   gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_MODERATE;

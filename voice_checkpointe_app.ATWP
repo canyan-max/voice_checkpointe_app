@@ -559,6 +559,7 @@
             <Parameters name="Label" value="HUB_D_PD3"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PD4">
+            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
             <Parameters name="GPIO_DriverCapability" value="GPIO_DRIVE_STRENGTH_STRONGER"/>
             <Parameters name="Label" value="RS4852_RXEN_PD4"/>
         </Signal>

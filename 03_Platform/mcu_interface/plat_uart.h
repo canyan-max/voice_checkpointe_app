@@ -25,13 +25,14 @@ extern "C"
 /* define -------------------------------------------------------------------*/
 
 /* typedef ------------------------------------------------------------------*/
-typedef enum
-{
-    PLAT_UART_RX_EVENT_NONE     = 0U,
-    PLAT_UART_RX_EVENT_DATA     = (1U << 0),
-    PLAT_UART_RX_EVENT_IDLE     = (1U << 1),
-    PLAT_UART_RX_EVENT_OVERFLOW = (1U << 2),
-    PLAT_UART_RX_EVENT_ERROR    = (1U << 3)
+typedef enum {
+    PLAT_UART_RX_EVENT_NONE       = 0U,
+    PLAT_UART_RX_EVENT_DATA       = (1U << 0),
+    PLAT_UART_RX_EVENT_IDLE       = (1U << 1),
+    PLAT_UART_RX_EVENT_OVERFLOW   = (1U << 2),
+    PLAT_UART_RX_EVENT_ERROR      = (1U << 3),
+    PLAT_UART_RX_EVENT_LINE_ERROR = (1U << 4), /* USART noise, overrun or framing. */
+    PLAT_UART_RX_EVENT_DMA_ERROR  = (1U << 5),
 } plat_uart_rx_event_t;
 
 typedef void (*plat_uart_rx_cb_t)(plat_uart_id_t       id,

@@ -36,7 +36,7 @@
 
 /* private define ------------------------------------------------------------*/
 /* add user code begin private define */
-#define START_TEST_4G_ENABLED               (0U)
+#define START_TEST_4G_ENABLED               (1U) /* Disable AT traffic for power measurements. */
 
 /* add user code end private define */
 
@@ -91,6 +91,16 @@ static void startup_audio_init(const qspi_access_t *p_access, platform_err_t log
 }
 
 static void startup_comm_start(void) {
+    const comm_app_io_t master_io = {
+        .pf_init = bsp_rs485_master_init,
+        .pf_receive = bsp_rs485_master_poll,
+        .pf_send = bsp_rs485_master_send,
+        .pf_get_rx_progress = bsp_rs485_master_get_rx_progress
+    };
+    const platform_err_t master_ret = comm_app_master_init(&master_io);
+    if (PLATFORM_ERR_OK != master_ret) {
+        plat_log_e("RS485 master startup failed: ret=%d", (int)master_ret);
+    }
     const comm_app_io_t comm_io = {
         .pf_init = bsp_rs485_init,
         .pf_receive = bsp_rs485_poll,

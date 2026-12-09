@@ -20,7 +20,7 @@ extern "C" {
 #endif
 
 /* define -------------------------------------------------------------------*/
-#define PROTO_CHECKPOINT_DEFAULT_ID (0x01U)
+#define PROTO_CHECKPOINT_DEFAULT_ID (0x02U)
 #define PROTO_CHECKPOINT_REPLY_SIZE (7U)
 #define PROTO_CHECKPOINT_VOICE_TEXT_MAX_BYTES (400U)
 #define PROTO_CHECKPOINT_DISPLAY_TEXT_MAX_BYTES (400U)

@@ -1,7 +1,7 @@
 /**
  ******************************************************************************
  *@file               :   comm_app.c
- *@brief              :   Run the communication task and dispatch checkpoint requests.
+ *@brief              :   Own the communication task and serial transport.
  *@version            :   V1.0
  *@note               :   1 tab == 4 spaces!
  ******************************************************************************
@@ -13,196 +13,229 @@
 #include "comm_app.h"
 #include "plat_log.h"
 #include "plat_sys.h"
-#include "proto_checkpoint.h"
 
 /* define -------------------------------------------------------------------*/
-#define COMM_STACK_WORDS   (768U)
-#define COMM_POLL_MS       (5U)
-#define COMM_RX_CHUNK      (64U)
-#define COMM_PAYLOAD_BYTES (512U)
-#define COMM_RX_GAP_MS     (100U)
-#define COMM_TX_TIMEOUT_MS (50U)
-#define COMM_QUERY_ID      (0xFFU)
-#define COMM_ACK_OK        (0xFFU)
-#define COMM_ACK_FAILED    (0x00U)
+#define COMM_STACK_WORDS           (768U)
+#define COMM_POLL_MS               (5U)
+#define COMM_RX_CHUNK              (64U)
+#define COMM_PAYLOAD_BYTES         (512U)
+#define COMM_RX_GAP_MS             (100U)
+#define COMM_TX_TIMEOUT_MS         (50U)
+#define COMM_MODBUS_TX_TIMEOUT_MS  (350U) /* Up to 255 bytes at 9600 baud. */
+#define COMM_MODBUS_TURNAROUND_MS  (5U)   /* More than 3.5 characters at 9600 baud. */
+#define COMM_MASTER_SLOT_MS        (500U) /* Alternate stations; ~1 s per station. */
+#define COMM_MASTER_RESPONSE_MS    (350U)
+#define COMM_MASTER_TX_MS          (25U)  /* Eight characters at 9600 baud. */
+#define COMM_MASTER_REPLY_BYTES    (5U + 2U * ENERGY_BMS_REGISTER_COUNT)
 
 /* typedef ------------------------------------------------------------------*/
+typedef struct COMM_MASTER_T {
+    proto_modbus_request_t request;
+    energy_poll_target_t   target;
+    uint32_t               request_ms;
+    uint32_t               last_rx_ms;
+    uint16_t               rx_progress;
+    uint16_t               reply_size;
+    uint8_t                waiting;
+    /* Zero before the first result; log only transitions per station. */
+    uint8_t report[ENERGY_POLL_TARGET_COUNT];
+} comm_master_t;
+
+typedef enum COMM_MASTER_RESULT_T {
+    COMM_MASTER_RESULT_OK = 1U,
+    COMM_MASTER_RESULT_TIMEOUT,
+    COMM_MASTER_RESULT_LOCAL,
+    COMM_MASTER_RESULT_BAD_LENGTH,
+    COMM_MASTER_RESULT_BAD_HEADER,
+    COMM_MASTER_RESULT_BAD_CRC,
+    COMM_MASTER_RESULT_TX,
+    COMM_MASTER_RESULT_RX,
+    COMM_MASTER_RESULT_RX_PROGRESS,
+    COMM_MASTER_RESULT_EXCEPTION,
+} comm_master_result_t;
 
 /* variables ----------------------------------------------------------------*/
-static comm_app_io_t             g_comm_io;
-static comm_app_actions_t        g_comm_actions;
-static TaskHandle_t              g_comm_task;
-static StaticTask_t              g_comm_task_control;
-static StackType_t               g_comm_stack[COMM_STACK_WORDS];
-static proto_checkpoint_parser_t g_comm_parser;
-static uint8_t                   g_comm_payload[COMM_PAYLOAD_BYTES];
+static comm_app_io_t           s_comm_io;
+static TaskHandle_t            s_comm_task;
+static StaticTask_t            s_comm_task_control;
+static StackType_t             s_comm_stack[COMM_STACK_WORDS];
+static comm_protocol_service_t s_protocol;
+static void (*pf_periodic_work)(void);
+/* Shared by all protocol decoders and synchronous replies. */
+static uint16_t      s_comm_storage[COMM_PAYLOAD_BYTES / sizeof(uint16_t)];
+static comm_app_io_t s_master_io;
+static comm_master_t s_master;
+/* Second port only: collect the longest reply and decode it into the same aligned storage. */
+static uint16_t          s_master_words[(COMM_MASTER_REPLY_BYTES + 1U) / sizeof(uint16_t)];
+static const char *const s_master_result_names[] = {
+    [COMM_MASTER_RESULT_TIMEOUT]     = "timeout",
+    [COMM_MASTER_RESULT_LOCAL]       = "local encode/decode",
+    [COMM_MASTER_RESULT_BAD_LENGTH]  = "frame length",
+    [COMM_MASTER_RESULT_BAD_HEADER]  = "frame header",
+    [COMM_MASTER_RESULT_BAD_CRC]     = "frame CRC",
+    [COMM_MASTER_RESULT_TX]          = "TX",
+    [COMM_MASTER_RESULT_RX]          = "RX read",
+    [COMM_MASTER_RESULT_RX_PROGRESS] = "RX DMA progress",
+    [COMM_MASTER_RESULT_EXCEPTION]   = "slave exception",
+};
 
 /* private functions --------------------------------------------------------*/
-/* Called only after checksum and payload validation. */
-static uint8_t comm_actions_handle(const proto_checkpoint_request_t *p_request) {
-    uint8_t       item_number  = 1U;
-    uint8_t       display_text = 0U;
-    const uint8_t command      = p_request->command;
-    if (1U == p_request->length) {
-        const uint8_t value = p_request->p_payload[0U];
-        const uint8_t query = ((PROTO_CHECKPOINT_PIR_ENABLE == command) &&
-                               (PROTO_CHECKPOINT_PIR_QUERY == value)) ||
-                              ((PROTO_CHECKPOINT_QUERY == value) &&
-                               ((PROTO_CHECKPOINT_VOICE_REPEAT == command) ||
-                                (PROTO_CHECKPOINT_DISPLAY_REPEAT == command) ||
-                                (PROTO_CHECKPOINT_PLAY == command) ||
-                                (command >= PROTO_CHECKPOINT_PIR_ITEM)));
-        if (0U != query) {
-            uint8_t result = 0U;
-            return ((NULL != g_comm_actions.pf_setting_get) &&
-                    (PLATFORM_ERR_OK ==
-                     g_comm_actions.pf_setting_get(g_comm_actions.p_context, command, &result)))
-                       ? result
-                       : COMM_ACK_FAILED;
-        }
-    }
-
-    switch (p_request->command) {
-        case PROTO_CHECKPOINT_VOICE_1:
-            break;
-        case PROTO_CHECKPOINT_VOICE_2:
-            item_number = 2U;
-            break;
-        case PROTO_CHECKPOINT_VOICE_3:
-            item_number = 3U;
-            break;
-        case PROTO_CHECKPOINT_DISPLAY_1:
-        case PROTO_CHECKPOINT_DISPLAY_2:
-        case PROTO_CHECKPOINT_DISPLAY_3:
-            display_text = 1U;
-            if (PROTO_CHECKPOINT_DISPLAY_2 == p_request->command) {
-                item_number = 2U;
-            } else if (PROTO_CHECKPOINT_DISPLAY_3 == p_request->command) {
-                item_number = 3U;
-            }
-            break;
-        case PROTO_CHECKPOINT_VOICE_REPEAT: {
-            platform_err_t ret = g_comm_actions.pf_voice_repeat_set(g_comm_actions.p_context,
-                                                                    p_request->p_payload[0U]);
-            return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
-        }
-        case PROTO_CHECKPOINT_DISPLAY_REPEAT: {
-            platform_err_t ret = g_comm_actions.pf_display_repeat_set(g_comm_actions.p_context,
-                                                                      p_request->p_payload[0U]);
-            return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
-        }
-        case PROTO_CHECKPOINT_PIR_ENABLE: {
-            const uint8_t        enabled = (0U != p_request->p_payload[0U]) ? 1U : 0U;
-            const platform_err_t ret = g_comm_actions.pf_pir_enable_set(g_comm_actions.p_context,
-                                                                        enabled);
-            return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
-        }
-        case PROTO_CHECKPOINT_PIR_ITEM: {
-            const platform_err_t ret = g_comm_actions.pf_pir_item_set(g_comm_actions.p_context,
-                                                                      p_request->p_payload[0U]);
-            return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
-        }
-        case PROTO_CHECKPOINT_LED_MODE:
-        case PROTO_CHECKPOINT_VOLUME:
-        case PROTO_CHECKPOINT_FEATURES:
-            return ((NULL != g_comm_actions.pf_output_setting_set) &&
-                    (PLATFORM_ERR_OK ==
-                     g_comm_actions.pf_output_setting_set(g_comm_actions.p_context, command,
-                                                          p_request->p_payload[0U])))
-                       ? COMM_ACK_OK
-                       : COMM_ACK_FAILED;
-        case PROTO_CHECKPOINT_PLAY: {
-            item_number        = p_request->p_payload[0U];
-            platform_err_t ret = (0U == item_number)
-                                     ? g_comm_actions.pf_stop(g_comm_actions.p_context)
-                                     : g_comm_actions.pf_play(g_comm_actions.p_context,
-                                                              item_number);
-            plat_log_i("COMM voice enqueue: item=%u ret=%d", (unsigned int)item_number, (int)ret);
-            return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
-        }
-        default:
-            /* Other validated commands retain their protocol test replies. */
-            return COMM_ACK_OK;
-    }
-
-    platform_err_t ret = (0U != display_text)
-                             ? g_comm_actions.pf_display_set(g_comm_actions.p_context, item_number,
-                                                             p_request->p_payload,
-                                                             p_request->length)
-                             : g_comm_actions.pf_voice_set(g_comm_actions.p_context, item_number,
-                                                           p_request->p_payload, p_request->length);
-    return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
+static proto_modbus_read_result_t comm_energy_read(
+    void *p_context, uint8_t unit, uint16_t first_register, uint16_t count, uint16_t *p_values) {
+    /* Protect the sample read. Reply encoding and sending happen after this callback. */
+    taskENTER_CRITICAL();
+    const proto_modbus_read_result_t result = energy_register_service_read(p_context, unit,
+                                                                           first_register, count,
+                                                                           p_values);
+    taskEXIT_CRITICAL();
+    return result;
 }
 
-static void comm_handle_request(const proto_checkpoint_request_t *p_request, uint8_t checksum_ok) {
-    uint8_t reply[PROTO_CHECKPOINT_REPLY_SIZE];
+static platform_err_t
+comm_send_reply(comm_protocol_reply_kind_t kind, const uint8_t *p_data, uint16_t size) {
+    uint32_t timeout_ms = COMM_TX_TIMEOUT_MS;
+    if (COMM_PROTOCOL_REPLY_MODBUS == kind) {
+        /* The received chunk has no wire timestamp. Wait before driving RS485. */
+        vTaskDelay(pdMS_TO_TICKS(COMM_MODBUS_TURNAROUND_MS) + 1U);
+        timeout_ms = COMM_MODBUS_TX_TIMEOUT_MS;
+    }
+    return s_comm_io.pf_send(p_data, size, timeout_ms);
+}
 
-    uint8_t status    = COMM_ACK_FAILED;
-    uint8_t update_id = 0U;
-    if ((0U != checksum_ok) && (0U != proto_checkpoint_payload_valid(p_request))) {
-        status = COMM_ACK_OK;
-        if (PROTO_CHECKPOINT_DEVICE_ID == p_request->command) {
-            if ((COMM_QUERY_ID == p_request->id) && (COMM_QUERY_ID == p_request->p_payload[0U])) {
-                status = g_comm_parser.device_id;
-            } else {
-                update_id = (uint8_t)(g_comm_parser.device_id != p_request->p_payload[0U]);
-            }
+static void comm_master_finish(comm_master_result_t result, int detail, uint32_t now_ms) {
+    if (result != s_master.report[s_master.target]) {
+        s_master.report[s_master.target] = (uint8_t)result;
+        if (COMM_MASTER_RESULT_OK == result) {
+            plat_log_i("RS485 master id=%02X sample OK: registers=%u bytes=%u stack_free=%lu words",
+                       (unsigned int)s_master.request.unit, (unsigned int)s_master.request.count,
+                       (unsigned int)s_master.reply_size,
+                       (unsigned long)uxTaskGetStackHighWaterMark(NULL));
         } else {
-            status = comm_actions_handle(p_request);
+            plat_log_w("RS485 master id=%02X sample skipped: %s detail=%d bytes=%u/%u "
+                       "age=%lu ms quiet=%lu ms dma_pos=%u",
+                       (unsigned int)s_master.request.unit, s_master_result_names[result], detail,
+                       (unsigned int)s_master.reply_size,
+                       (unsigned int)(5U + 2U * s_master.request.count),
+                       (unsigned long)(now_ms - s_master.request_ms),
+                       (unsigned long)(now_ms - s_master.last_rx_ms),
+                       (unsigned int)s_master.rx_progress);
         }
     }
-
-    size_t size = proto_checkpoint_encode_reply(reply, sizeof(reply), p_request->id,
-                                                p_request->command, status);
-    if (0U == size) {
-        plat_log_e("COMM reply encode failed: cmd=%02X", (unsigned int)p_request->command);
-        return;
-    }
-
-    platform_err_t ret = g_comm_io.pf_send(reply, (uint16_t)size, COMM_TX_TIMEOUT_MS);
-    if (PLATFORM_ERR_OK != ret) {
-        plat_log_e("COMM reply send failed: cmd=%02X ret=%d", (unsigned int)p_request->command,
-                   (int)ret);
-        return;
-    }
-
-    if (0U != update_id) {
-        /* The reply used the old ID. Switch RX matching after it is sent. */
-        g_comm_parser.device_id = p_request->p_payload[0U];
-        if (NULL != g_comm_actions.pf_device_id_changed) {
-            g_comm_actions.pf_device_id_changed(g_comm_actions.p_context, g_comm_parser.device_id);
-        }
-        plat_log_i("COMM ID changed: %02X -> %02X", (unsigned int)p_request->id,
-                   (unsigned int)g_comm_parser.device_id);
-    }
-
-    plat_log_i("COMM reply sent: id=%02X cmd=%02X data=%02X stack_free=%lu words",
-               (unsigned int)p_request->id, (unsigned int)p_request->command, (unsigned int)status,
-               (unsigned long)uxTaskGetStackHighWaterMark(NULL));
+    s_master.reply_size = 0U;
+    s_master.waiting    = 0U;
+    s_master.target     = (ENERGY_POLL_PV == s_master.target) ? ENERGY_POLL_BMS : ENERGY_POLL_PV;
 }
 
-static void comm_feed_bytes(const uint8_t *p_data, uint16_t size) {
-    proto_checkpoint_request_t request = {0};
-    uint8_t                    invalid = 0U;
-
-    for (uint16_t i = 0U; i < size; i++) {
-        proto_checkpoint_result_t result = proto_checkpoint_feed(&g_comm_parser, p_data[i],
-                                                                 &request);
-        if (PROTO_CHECKPOINT_FRAME == result) {
-            comm_handle_request(&request, 1U);
-            plat_log_i("COMM RX valid: id=%02X cmd=%02X len=%u checksum=OK",
-                       (unsigned int)request.id, (unsigned int)request.command,
-                       (unsigned int)request.length);
-        } else if (PROTO_CHECKPOINT_BAD_CHECKSUM == result) {
-            comm_handle_request(&request, 0U);
-            plat_log_w("COMM RX bad checksum: id=%02X cmd=%02X", (unsigned int)request.id,
-                       (unsigned int)request.command);
-        } else if (PROTO_CHECKPOINT_INVALID == result) {
-            invalid = 1U;
+static comm_master_result_t comm_master_publish(void) {
+    if (ENERGY_POLL_PV == s_master.target) {
+        energy_pv_sample_t sample = {0};
+        if (0U ==
+            energy_register_service_pv_decode(s_master_words, s_master.request.count, &sample)) {
+            return COMM_MASTER_RESULT_LOCAL;
         }
+        comm_app_pv_publish(&sample);
+    } else {
+        energy_bms_sample_t sample = {0};
+        if (0U ==
+            energy_register_service_bms_decode(s_master_words, s_master.request.count, &sample)) {
+            return COMM_MASTER_RESULT_LOCAL;
+        }
+        comm_app_bms_publish(&sample);
     }
-    if (0U != invalid) {
-        plat_log_w("COMM invalid request");
+    return COMM_MASTER_RESULT_OK;
+}
+
+static void comm_master_start_request(void) {
+    uint8_t frame[PROTO_MODBUS_READ_REQUEST_SIZE];
+    if (0U == energy_register_service_poll_request(s_master.target, &s_master.request) ||
+        0U == proto_modbus_read_encode(&s_master.request, frame, sizeof(frame))) {
+        s_master.request_ms = plat_tick_get_ms();
+        s_master.last_rx_ms = s_master.request_ms;
+        comm_master_finish(COMM_MASTER_RESULT_LOCAL, 0, s_master.request_ms);
+        return;
+    }
+    const platform_err_t ret = s_master_io.pf_send(frame, sizeof(frame), COMM_MASTER_TX_MS);
+    s_master.request_ms      = plat_tick_get_ms();
+    s_master.last_rx_ms      = s_master.request_ms;
+    if (PLATFORM_ERR_OK == ret) {
+        s_master.waiting = 1U;
+    } else {
+        comm_master_finish(COMM_MASTER_RESULT_TX, (int)ret, s_master.request_ms);
+    }
+}
+
+static void comm_master_poll(void) {
+    if (NULL == s_master_io.pf_receive) {
+        return;
+    }
+    uint8_t             *p_wire   = (uint8_t *)s_master_words;
+    const uint16_t       capacity = (uint16_t)(sizeof(s_master_words) - s_master.reply_size);
+    uint16_t             size     = 0U;
+    uint16_t             progress = 0U;
+    const platform_err_t rx_ret   = s_master_io.pf_receive(&p_wire[s_master.reply_size], capacity,
+                                                           &size);
+    const platform_err_t progress_ret = (PLATFORM_ERR_OK == rx_ret)
+                                            ? s_master_io.pf_get_rx_progress(&progress)
+                                            : PLATFORM_ERR_OK;
+    const uint32_t       now_ms       = plat_tick_get_ms();
+    if (PLATFORM_ERR_OK != rx_ret || PLATFORM_ERR_OK != progress_ret || size > capacity) {
+        if (0U != s_master.waiting) {
+            if (PLATFORM_ERR_OK != rx_ret || size > capacity) {
+                comm_master_finish(COMM_MASTER_RESULT_RX, (int)rx_ret, now_ms);
+            } else {
+                comm_master_finish(COMM_MASTER_RESULT_RX_PROGRESS, (int)progress_ret, now_ms);
+            }
+        }
+        s_master.last_rx_ms = now_ms;
+        return;
+    }
+    if (0U != size || progress != s_master.rx_progress) {
+        s_master.last_rx_ms  = now_ms;
+        s_master.rx_progress = progress;
+    }
+    const uint32_t quiet_ms = now_ms - s_master.last_rx_ms;
+    if (0U == s_master.waiting) {
+        /* Discard unsolicited or late bytes, then wait for bus silence before transmitting. */
+        if (COMM_MASTER_SLOT_MS <= now_ms - s_master.request_ms &&
+            COMM_MODBUS_TURNAROUND_MS <= quiet_ms) {
+            comm_master_start_request();
+        }
+        return;
+    }
+
+    s_master.reply_size += size;
+    if (COMM_MASTER_REPLY_BYTES < s_master.reply_size) {
+        comm_master_finish(COMM_MASTER_RESULT_BAD_LENGTH, 0, now_ms);
+    } else if (0U != s_master.reply_size && COMM_MODBUS_TURNAROUND_MS <= quiet_ms) {
+        uint8_t exception = 0U;
+        const proto_modbus_response_t
+            response = proto_modbus_read_response(&s_master.request, p_wire, s_master.reply_size,
+                                                  s_master_words,
+                                                  sizeof(s_master_words) /
+                                                      sizeof(s_master_words[0U]),
+                                                  &exception);
+        switch (response) {
+            case PROTO_MODBUS_RESPONSE_OK:
+                comm_master_finish(comm_master_publish(), 0, now_ms);
+                break;
+            case PROTO_MODBUS_RESPONSE_EXCEPTION:
+                comm_master_finish(COMM_MASTER_RESULT_EXCEPTION, (int)exception, now_ms);
+                break;
+            case PROTO_MODBUS_RESPONSE_BAD_LENGTH:
+                comm_master_finish(COMM_MASTER_RESULT_BAD_LENGTH, 0, now_ms);
+                break;
+            case PROTO_MODBUS_RESPONSE_BAD_HEADER:
+                comm_master_finish(COMM_MASTER_RESULT_BAD_HEADER, 0, now_ms);
+                break;
+            case PROTO_MODBUS_RESPONSE_BAD_CRC:
+                comm_master_finish(COMM_MASTER_RESULT_BAD_CRC, 0, now_ms);
+                break;
+            default:
+                comm_master_finish(COMM_MASTER_RESULT_LOCAL, 0, now_ms);
+                break;
+        }
+    } else if (COMM_MASTER_RESPONSE_MS <= now_ms - s_master.request_ms) {
+        comm_master_finish(COMM_MASTER_RESULT_TIMEOUT, 0, now_ms);
     }
 }
 
@@ -210,74 +243,120 @@ static void comm_task(void *p_parameter) {
     uint8_t rx[COMM_RX_CHUNK];
     (void)p_parameter;
 
-    plat_log_i("COMM ready: id=%02X", (unsigned int)g_comm_parser.device_id);
-    uint32_t last_activity_ms = plat_tick_get_ms();
-    uint16_t last_progress    = 0U;
+    plat_log_i("COMM ready: id=%02X",
+               (unsigned int)comm_protocol_service_checkpoint_id(&s_protocol));
+    uint32_t    last_activity_ms = plat_tick_get_ms();
+    uint16_t    last_progress    = 0U;
+    UBaseType_t stack_min_words  = COMM_STACK_WORDS;
     for (;;) {
         uint16_t       size     = 0U;
         uint16_t       progress = 0U;
-        platform_err_t ret      = g_comm_io.pf_receive(rx, sizeof(rx), &size);
+        platform_err_t ret      = s_comm_io.pf_receive(rx, sizeof(rx), &size);
         if (PLATFORM_ERR_OK == ret) {
-            ret = g_comm_io.pf_get_rx_progress(&progress);
+            ret = s_comm_io.pf_get_rx_progress(&progress);
         }
         const uint32_t now_ms = plat_tick_get_ms();
 
         if (PLATFORM_ERR_OK != ret) {
-            proto_checkpoint_reset(&g_comm_parser);
+            comm_protocol_service_reset(&s_protocol);
             plat_log_w("COMM RX discarded: ret=%d", (int)ret);
         } else {
             const uint32_t gap_ms = (uint32_t)(now_ms - last_activity_ms);
-            if ((0U != size) || (last_progress != progress)) {
+            if (0U != size || last_progress != progress) {
                 last_activity_ms = now_ms;
             } else if (COMM_RX_GAP_MS <= gap_ms) {
-                const uint32_t partial_bytes = proto_checkpoint_partial_size(&g_comm_parser);
+                const uint32_t partial_bytes = comm_protocol_service_partial_size(&s_protocol);
                 if (0U != partial_bytes) {
-                    proto_checkpoint_reset(&g_comm_parser);
+                    comm_protocol_service_reset(&s_protocol);
                     plat_log_w("COMM RX partial timeout: bytes=%lu gap=%lu ms",
                                (unsigned long)partial_bytes, (unsigned long)gap_ms);
                 }
             }
             last_progress = progress;
             if (0U != size) {
-                comm_feed_bytes(rx, size);
+                comm_protocol_service_feed(&s_protocol, rx, size);
+                const UBaseType_t stack_free_words = uxTaskGetStackHighWaterMark(NULL);
+                if (stack_free_words < stack_min_words) {
+                    stack_min_words = stack_free_words;
+                    plat_log_i("COMM stack min free=%lu words", (unsigned long)stack_min_words);
+                }
             }
         }
-        if (NULL != g_comm_actions.pf_config_poll) {
-            g_comm_actions.pf_config_poll(g_comm_actions.p_context);
+        comm_master_poll();
+        if (NULL != pf_periodic_work) {
+            pf_periodic_work();
         }
         vTaskDelay(pdMS_TO_TICKS(COMM_POLL_MS));
     }
 }
 
 /* exported functions -------------------------------------------------------*/
-platform_err_t comm_app_init(const comm_app_io_t      *p_io,
-                             const comm_app_actions_t *p_actions,
-                             uint8_t                   initial_device_id) {
-    if ((NULL == p_io) || (NULL == p_io->pf_init) || (NULL == p_io->pf_receive) ||
-        (NULL == p_io->pf_send) || (NULL == p_io->pf_get_rx_progress) || (NULL == p_actions) ||
-        (NULL == p_actions->pf_voice_set) || (NULL == p_actions->pf_voice_repeat_set) ||
-        (NULL == p_actions->pf_display_repeat_set) || (NULL == p_actions->pf_display_set) ||
-        (NULL == p_actions->pf_play) || (NULL == p_actions->pf_stop) ||
-        (NULL == p_actions->pf_pir_enable_set) || (NULL == p_actions->pf_pir_item_set)) {
+platform_err_t comm_app_master_init(const comm_app_io_t *p_io) {
+    if (NULL == p_io || NULL == p_io->pf_init || NULL == p_io->pf_receive ||
+        NULL == p_io->pf_send || NULL == p_io->pf_get_rx_progress) {
         return PLATFORM_ERR_PARAM;
     }
-    if (NULL != g_comm_task) {
+    if (NULL != s_comm_task) {
+        return PLATFORM_ERR_BUSY;
+    }
+    const platform_err_t ret = p_io->pf_init();
+    if (PLATFORM_ERR_OK == ret) {
+        s_master.last_rx_ms = plat_tick_get_ms();
+        s_master.request_ms = s_master.last_rx_ms - COMM_MASTER_SLOT_MS;
+        s_master_io         = *p_io;
+        plat_log_i("RS485 master ready: poll PV/BMS");
+    }
+    return ret;
+}
+
+platform_err_t comm_app_init(const comm_app_io_t           *p_io,
+                             const comm_protocol_actions_t *p_actions,
+                             uint8_t                        initial_device_id,
+                             void (*pf_periodic)(void)) {
+    if (NULL == p_actions || NULL == p_io || NULL == p_io->pf_init || NULL == p_io->pf_receive ||
+        NULL == p_io->pf_send || NULL == p_io->pf_get_rx_progress) {
+        return PLATFORM_ERR_PARAM;
+    }
+    if (NULL != s_comm_task) {
         return PLATFORM_ERR_OK;
     }
 
-    if (0U == proto_checkpoint_init(&g_comm_parser, initial_device_id, g_comm_payload,
-                                    sizeof(g_comm_payload))) {
-        return PLATFORM_ERR_PARAM;
-    }
-    platform_err_t ret = p_io->pf_init();
+    comm_protocol_actions_t actions = *p_actions;
+    actions.pf_modbus_read          = comm_energy_read;
+    platform_err_t ret = comm_protocol_service_init(&s_protocol, &actions, comm_send_reply,
+                                                    initial_device_id, s_comm_storage,
+                                                    sizeof(s_comm_storage) /
+                                                        sizeof(s_comm_storage[0U]));
     if (PLATFORM_ERR_OK != ret) {
         return ret;
     }
-    g_comm_io      = *p_io;
-    g_comm_actions = *p_actions;
-    g_comm_task    = xTaskCreateStatic(comm_task, "COMM", COMM_STACK_WORDS, NULL, tskIDLE_PRIORITY,
-                                       g_comm_stack, &g_comm_task_control);
-    return (NULL != g_comm_task) ? PLATFORM_ERR_OK : PLATFORM_ERR_HW;
+    ret = p_io->pf_init();
+    if (PLATFORM_ERR_OK != ret) {
+        return ret;
+    }
+    s_comm_io        = *p_io;
+    pf_periodic_work = pf_periodic;
+    s_comm_task = xTaskCreateStatic(comm_task, "COMM", COMM_STACK_WORDS, NULL, tskIDLE_PRIORITY,
+                                    s_comm_stack, &s_comm_task_control);
+    return (NULL != s_comm_task) ? PLATFORM_ERR_OK : PLATFORM_ERR_HW;
+}
+
+void comm_app_pv_publish(const energy_pv_sample_t *p_sample) {
+    if (NULL == p_sample) {
+        return;
+    }
+    taskENTER_CRITICAL();
+    energy_register_service_pv_publish(p_sample);
+    taskEXIT_CRITICAL();
+}
+
+void comm_app_bms_publish(const energy_bms_sample_t *p_sample) {
+    if (NULL == p_sample) {
+        return;
+    }
+    taskENTER_CRITICAL();
+    energy_register_service_bms_publish(p_sample);
+    taskEXIT_CRITICAL();
 }
 
 /* end of file --------------------------------------------------------------*/

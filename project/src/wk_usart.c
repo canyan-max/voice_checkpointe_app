@@ -141,7 +141,7 @@ void wk_usart2_init(void)
   usart_interrupt_enable(USART2, USART_IDLE_INT, TRUE);
 
   /* add user code begin usart2_init 2 */
-  /* RS485-2 is wired but has no application RX owner yet. */
+  /* RS485-2 RX stays off until the UART driver installs its real DMA buffer. */
   usart_interrupt_enable(USART2, USART_IDLE_INT, FALSE);
   usart_dma_receiver_enable(USART2, FALSE);
   dma_channel_enable(DMA1_CHANNEL1, FALSE);

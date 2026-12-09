@@ -1,0 +1,91 @@
+/**
+ **************************************************************************************************
+ *@file               :   comm_protocol_service.h
+ *@brief              :   Dispatch serial protocol requests through synchronous callbacks.
+ *@version            :   V1.0
+ *@note               :   1 tab == 4 spaces!
+ **************************************************************************************************
+ */
+
+/* define to prevent recursive inclusion --------------------------------------------------------*/
+#ifndef COMM_PROTOCOL_SERVICE_H
+#define COMM_PROTOCOL_SERVICE_H
+
+/* includes -------------------------------------------------------------------------------------*/
+#include <stdint.h>
+#include <stddef.h>
+#include "plat_error.h"
+#include "proto_rx.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif // end of __cplusplus
+/* define ---------------------------------------------------------------------------------------*/
+
+/* typedef --------------------------------------------------------------------------------------*/
+typedef enum COMM_PROTOCOL_REPLY_KIND_T {
+    COMM_PROTOCOL_REPLY_CHECKPOINT = 0U,
+    COMM_PROTOCOL_REPLY_CONFIG,
+    COMM_PROTOCOL_REPLY_MODBUS,
+} comm_protocol_reply_kind_t;
+
+/* Send or copy the borrowed data before returning. Return the actual send result. */
+typedef platform_err_t (*comm_protocol_send_fn_t)(comm_protocol_reply_kind_t kind,
+                                                  const uint8_t             *p_data,
+                                                  uint16_t                   size);
+
+/* Callbacks run in the transport owner's context. Copy any payload retained past the call. */
+typedef struct COMM_PROTOCOL_ACTIONS_T {
+    void *p_context;
+    platform_err_t (*pf_voice_set)(void          *p_context,
+                                   uint8_t        item_number,
+                                   const uint8_t *p_text,
+                                   uint16_t       text_size);
+    platform_err_t (*pf_voice_repeat_set)(void *p_context, uint8_t repeat_count);
+    platform_err_t (*pf_display_repeat_set)(void *p_context, uint8_t repeat_count);
+    platform_err_t (*pf_display_set)(void          *p_context,
+                                     uint8_t        item_number,
+                                     const uint8_t *p_text,
+                                     uint16_t       text_size);
+    platform_err_t (*pf_play)(void *p_context, uint8_t item_number);
+    platform_err_t (*pf_stop)(void *p_context);
+    platform_err_t (*pf_pir_enable_set)(void *p_context, uint8_t enabled);
+    platform_err_t (*pf_pir_item_set)(void *p_context, uint8_t item_number);
+    platform_err_t (*pf_setting_get)(void *p_context, uint8_t command, uint8_t *p_value);
+    platform_err_t (*pf_output_setting_set)(void *p_context, uint8_t command, uint8_t value);
+    void (*pf_device_id_changed)(void *p_context, uint8_t device_id);
+    platform_err_t (*pf_modem_config_request)(const uint8_t *p_id, uint16_t size);
+    proto_modbus_read_fn_t pf_modbus_read;
+} comm_protocol_actions_t;
+
+typedef struct COMM_PROTOCOL_SERVICE_T {
+    proto_rx_parser_t       rx;
+    comm_protocol_actions_t actions;
+    comm_protocol_send_fn_t pf_send;
+    uint16_t               *p_storage;
+    uint16_t                storage_words;
+} comm_protocol_service_t;
+
+/* variables ------------------------------------------------------------------------------------*/
+
+/* function -------------------------------------------------------------------------------------*/
+/* Storage and callback context must outlive the service instance. One owner feeds each stream. */
+platform_err_t comm_protocol_service_init(comm_protocol_service_t       *p_service,
+                                          const comm_protocol_actions_t *p_actions,
+                                          comm_protocol_send_fn_t        pf_send,
+                                          uint8_t                        checkpoint_id,
+                                          uint16_t                      *p_storage,
+                                          uint16_t                       storage_words);
+void           comm_protocol_service_feed(comm_protocol_service_t *p_service,
+                                          const uint8_t           *p_data,
+                                          uint16_t                 size);
+void           comm_protocol_service_reset(comm_protocol_service_t *p_service);
+uint32_t       comm_protocol_service_partial_size(const comm_protocol_service_t *p_service);
+uint8_t        comm_protocol_service_checkpoint_id(const comm_protocol_service_t *p_service);
+
+#ifdef __cplusplus
+}
+#endif // end of __cplusplus
+
+#endif /* COMM_PROTOCOL_SERVICE_H */
+/* end of file ----------------------------------------------------------------------------------*/

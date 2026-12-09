@@ -18,6 +18,8 @@
 #include "plat_log.h"
 #include "plat_sys.h"
 #include "proto_checkpoint.h"
+#include "proto_config.h"
+#include "remote_modem_app.h"
 
 /* define   -------------------------------------------------------------------------------------*/
 #define CHECKPOINT_FLASH_TIMEOUT_MS         (100U)
@@ -63,6 +65,7 @@ _Static_assert(AUDIO_PLAYBACK_APP_CAPTION_MAX_BYTES >= CHECKPOINT_CONFIG_DISPLAY
                "Playback caption capacity is too small");
 _Static_assert(PROTO_CHECKPOINT_VOLUME_MAX == CHECKPOINT_CONFIG_VOLUME_MAX,
                "Protocol and configuration volume limits must match");
+_Static_assert(PROTO_CONFIG_PAYLOAD_BYTES == REMOTE_MODEM_ID_SIZE, "4G ID length mismatch");
 
 static platform_err_t checkpoint_config_mark_changed(platform_err_t ret) {
     if ((PLATFORM_ERR_OK == ret) && (0U != s_checkpoint_storage_ready)) {
@@ -133,16 +136,16 @@ static void checkpoint_comm_device_id_changed(void *p_context, uint8_t device_id
     }
 }
 
-static void checkpoint_comm_config_poll(void *p_context) {
-    checkpoint_config_t *p_config     = p_context;
+static void checkpoint_comm_config_poll(void) {
+    checkpoint_config_t *p_config     = &s_checkpoint_config;
     uint8_t              volume_level = 0U;
-    if ((NULL != p_config) && (0U != s_checkpoint_storage_ready) &&
+    if ((0U != s_checkpoint_storage_ready) &&
         (PLATFORM_ERR_OK == board_poll_app_volume_get(&volume_level)) &&
         (p_config->volume_level != volume_level)) {
         p_config->volume_level = volume_level;
         (void)checkpoint_config_mark_changed(PLATFORM_ERR_OK);
     }
-    if ((NULL == p_config) || (0U == s_checkpoint_save_pending)) {
+    if (0U == s_checkpoint_save_pending) {
         return;
     }
     const uint32_t now_ms = plat_tick_get_ms();
@@ -428,21 +431,22 @@ void checkpoint_runtime_pir_poll(uint32_t now_ms) {
 }
 
 platform_err_t checkpoint_runtime_comm_start(const comm_app_io_t *p_io) {
-    const comm_app_actions_t comm_actions =
-        {.p_context             = &s_checkpoint_config,
-         .pf_voice_set          = checkpoint_comm_voice_set,
-         .pf_voice_repeat_set   = checkpoint_comm_voice_repeat_set,
-         .pf_display_set        = checkpoint_comm_display_set,
-         .pf_display_repeat_set = checkpoint_comm_display_repeat_set,
-         .pf_play               = checkpoint_comm_play,
-         .pf_stop               = checkpoint_comm_stop,
-         .pf_pir_enable_set     = checkpoint_comm_pir_enable_set,
-         .pf_pir_item_set       = checkpoint_comm_pir_item_set,
-         .pf_setting_get        = checkpoint_comm_setting_get,
-         .pf_output_setting_set = checkpoint_comm_output_setting_set,
-         .pf_device_id_changed  = checkpoint_comm_device_id_changed,
-         .pf_config_poll        = checkpoint_comm_config_poll};
-    return comm_app_init(p_io, &comm_actions, s_checkpoint_config.device_id);
+    const comm_protocol_actions_t comm_actions =
+        {.p_context               = &s_checkpoint_config,
+         .pf_voice_set            = checkpoint_comm_voice_set,
+         .pf_voice_repeat_set     = checkpoint_comm_voice_repeat_set,
+         .pf_display_set          = checkpoint_comm_display_set,
+         .pf_display_repeat_set   = checkpoint_comm_display_repeat_set,
+         .pf_play                 = checkpoint_comm_play,
+         .pf_stop                 = checkpoint_comm_stop,
+         .pf_pir_enable_set       = checkpoint_comm_pir_enable_set,
+         .pf_pir_item_set         = checkpoint_comm_pir_item_set,
+         .pf_setting_get          = checkpoint_comm_setting_get,
+         .pf_output_setting_set   = checkpoint_comm_output_setting_set,
+         .pf_device_id_changed    = checkpoint_comm_device_id_changed,
+         .pf_modem_config_request = remote_modem_app_config_request};
+    return comm_app_init(p_io, &comm_actions, s_checkpoint_config.device_id,
+                         checkpoint_comm_config_poll);
 }
 
 /* end of file ----------------------------------------------------------------------------------*/
