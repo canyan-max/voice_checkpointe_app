@@ -21,6 +21,7 @@ extern "C" {
 
 /* define -------------------------------------------------------------------*/
 #define PROTO_CHECKPOINT_DEFAULT_ID (0x02U)
+#define PROTO_CHECKPOINT_DISCOVERY_ID (0xFFU)
 #define PROTO_CHECKPOINT_REPLY_SIZE (7U)
 #define PROTO_CHECKPOINT_VOICE_TEXT_MAX_BYTES (400U)
 #define PROTO_CHECKPOINT_DISPLAY_TEXT_MAX_BYTES (400U)
@@ -95,7 +96,7 @@ uint32_t proto_checkpoint_partial_size(const proto_checkpoint_parser_t *p_parser
 /* FRAME exposes a borrowed payload, valid until the next feed or reset.
  * BAD_CHECKSUM exposes the addressed request's ID and command for a reply.
  * Its payload is unavailable and must not be processed.
- * IGNORED indicates a valid frame addressed to another device. */
+ * IGNORED indicates a prefix not addressed to this device or not a discovery query. */
 proto_checkpoint_result_t proto_checkpoint_feed(proto_checkpoint_parser_t  *p_parser,
                                                 uint8_t                     byte,
                                                 proto_checkpoint_request_t *p_request);

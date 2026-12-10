@@ -11,7 +11,6 @@
 #include "comm_protocol_service.h"
 #include "plat_log.h"
 /* define ---------------------------------------------------------------------------------------*/
-#define COMM_QUERY_ID      (0xFFU)
 #define COMM_RESERVED_ID_1 (0x01U)
 #define COMM_RESERVED_ID_8 (0x08U)
 #define COMM_ACK_OK        (0xFFU)
@@ -137,9 +136,11 @@ static void comm_handle_request(comm_protocol_service_t          *p_service,
         status = COMM_ACK_OK;
         if (PROTO_CHECKPOINT_DEVICE_ID == p_request->command) {
             const uint8_t requested_id = p_request->p_payload[0U];
-            if (COMM_QUERY_ID == p_request->id && COMM_QUERY_ID == requested_id) {
+            if (PROTO_CHECKPOINT_DISCOVERY_ID == p_request->id &&
+                PROTO_CHECKPOINT_QUERY == requested_id) {
                 status = proto_rx_checkpoint_id_get(&p_service->rx);
-            } else if (COMM_RESERVED_ID_1 == requested_id || COMM_RESERVED_ID_8 == requested_id) {
+            } else if (COMM_RESERVED_ID_1 == requested_id || COMM_RESERVED_ID_8 == requested_id ||
+                       PROTO_CHECKPOINT_DISCOVERY_ID == requested_id) {
                 status = COMM_ACK_FAILED;
             } else {
                 update_id = (uint8_t)(proto_rx_checkpoint_id_get(&p_service->rx) != requested_id);

@@ -41,6 +41,7 @@ typedef struct PROTO_RX_PARSER_T {
     const uint8_t            *p_modbus_units;
     uint8_t                   modbus_unit_count;
     uint8_t                   modbus_size;
+    uint8_t                   discarding;
 } proto_rx_parser_t;
 
 typedef union PROTO_RX_FRAME_T {
@@ -59,7 +60,8 @@ uint8_t proto_rx_init(proto_rx_parser_t *p_parser,
                       uint16_t           capacity);
 /* Optional Modbus unit list, set while idle. The list must outlive the instance. */
 void proto_rx_set_modbus_units(proto_rx_parser_t *p_parser, const uint8_t *p_units, uint8_t count);
-void proto_rx_reset(proto_rx_parser_t *p_parser);
+/* Report a receive error or a confirmed idle gap before feeding the next frame. */
+void     proto_rx_reset(proto_rx_parser_t *p_parser);
 uint32_t proto_rx_partial_size(const proto_rx_parser_t *p_parser);
 uint8_t  proto_rx_checkpoint_id_get(const proto_rx_parser_t *p_parser);
 void     proto_rx_checkpoint_id_set(proto_rx_parser_t *p_parser, uint8_t checkpoint_id);

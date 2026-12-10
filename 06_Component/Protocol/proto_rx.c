@@ -31,6 +31,12 @@ static void modbus_start(proto_rx_parser_t *p_parser, uint8_t unit) {
     p_parser->modbus_size              = 1U;
 }
 
+static proto_rx_result_t discard_until_gap(proto_rx_parser_t *p_parser, proto_rx_result_t result) {
+    proto_rx_reset(p_parser);
+    p_parser->discarding = 1U;
+    return result;
+}
+
 /* exported functions ---------------------------------------------------------------------------*/
 uint8_t proto_rx_init(proto_rx_parser_t *p_parser,
                       uint8_t            checkpoint_id,
@@ -42,6 +48,7 @@ uint8_t proto_rx_init(proto_rx_parser_t *p_parser,
     p_parser->p_modbus_units    = NULL;
     p_parser->modbus_unit_count = 0U;
     p_parser->modbus_size       = 0U;
+    p_parser->discarding        = 0U;
     return proto_checkpoint_init(&p_parser->checkpoint, checkpoint_id, p_storage, capacity);
 }
 
@@ -58,6 +65,7 @@ void proto_rx_reset(proto_rx_parser_t *p_parser) {
         proto_checkpoint_reset(&p_parser->checkpoint);
         proto_config_reset(&p_parser->config);
         p_parser->modbus_size = 0U;
+        p_parser->discarding  = 0U;
     }
 }
 
@@ -85,16 +93,18 @@ proto_rx_feed(proto_rx_parser_t *p_parser, uint8_t byte, proto_rx_frame_t *p_fra
         return PROTO_RX_INVALID;
     }
 
-    uint8_t prefix_invalid = 0U;
+    if (0U != p_parser->discarding) {
+        return PROTO_RX_MORE;
+    }
     if (0U != p_parser->modbus_size) {
         uint8_t *p_storage = p_parser->checkpoint.p_payload;
         if (1U == p_parser->modbus_size && PROTO_MODBUS_READ_HOLDING != byte) {
-            /* A reserved address can still occur in a foreign checkpoint frame. */
+            /* Support a previously configured local checkpoint ID of 01 or 08. */
             p_parser->modbus_size = 0U;
-            if (PROTO_CHECKPOINT_MORE !=
-                proto_checkpoint_feed(&p_parser->checkpoint, p_storage[0U], &p_frame->checkpoint)) {
-                proto_rx_reset(p_parser);
-                return PROTO_RX_INVALID;
+            if (p_parser->checkpoint.device_id != p_storage[0U] ||
+                PROTO_CHECKPOINT_MORE != proto_checkpoint_feed(&p_parser->checkpoint, p_storage[0U],
+                                                               &p_frame->checkpoint)) {
+                return discard_until_gap(p_parser, PROTO_RX_MORE);
             }
         } else {
             p_storage[p_parser->modbus_size++] = byte;
@@ -102,10 +112,11 @@ proto_rx_feed(proto_rx_parser_t *p_parser, uint8_t byte, proto_rx_frame_t *p_fra
                 return PROTO_RX_MORE;
             }
             p_parser->modbus_size = 0U;
-            return (0U != proto_modbus_read_decode(p_storage, PROTO_MODBUS_READ_REQUEST_SIZE,
-                                                   &p_frame->modbus))
-                       ? PROTO_RX_MODBUS_READ_FRAME
-                       : PROTO_RX_INVALID;
+            if (0U == proto_modbus_read_decode(p_storage, PROTO_MODBUS_READ_REQUEST_SIZE,
+                                               &p_frame->modbus)) {
+                return discard_until_gap(p_parser, PROTO_RX_INVALID);
+            }
+            return PROTO_RX_MODBUS_READ_FRAME;
         }
     }
 
@@ -128,18 +139,18 @@ proto_rx_feed(proto_rx_parser_t *p_parser, uint8_t byte, proto_rx_frame_t *p_fra
             return PROTO_RX_MORE;
         }
 
-        /* A candidate prefix can contain a binary address (e.g. 'C' is 0x43). Replay it before
-         * the current byte. The ASCII prefix alone cannot complete a binary frame. */
+        /* A local ID of 0x43 shares the first byte of CFG, but no checkpoint command is 'F'. */
         const proto_config_bytes_t prefix = p_frame->config;
-        for (uint16_t i = 0U; i < prefix.size; ++i) {
-            const proto_checkpoint_result_t replay = proto_checkpoint_feed(&p_parser->checkpoint,
-                                                                           prefix.p_data[i],
-                                                                           &p_frame->checkpoint);
-            prefix_invalid |= (PROTO_CHECKPOINT_INVALID == replay);
+        if (0U != prefix.size) {
+            if (1U != prefix.size || p_parser->checkpoint.device_id != prefix.p_data[0U] ||
+                PROTO_CHECKPOINT_MORE != proto_checkpoint_feed(&p_parser->checkpoint,
+                                                               prefix.p_data[0U],
+                                                               &p_frame->checkpoint)) {
+                return discard_until_gap(p_parser, PROTO_RX_MORE);
+            }
         }
     }
 
-    const uint32_t checkpoint_partial      = proto_checkpoint_partial_size(&p_parser->checkpoint);
     const proto_checkpoint_result_t result = proto_checkpoint_feed(&p_parser->checkpoint, byte,
                                                                    &p_frame->checkpoint);
     switch (result) {
@@ -147,16 +158,12 @@ proto_rx_feed(proto_rx_parser_t *p_parser, uint8_t byte, proto_rx_frame_t *p_fra
             return PROTO_RX_CHECKPOINT_FRAME;
         case PROTO_CHECKPOINT_BAD_CHECKSUM:
             return PROTO_RX_CHECKPOINT_BAD_CHECKSUM;
+        case PROTO_CHECKPOINT_IGNORED:
+            return discard_until_gap(p_parser, PROTO_RX_MORE);
         case PROTO_CHECKPOINT_INVALID:
-            if (1U == checkpoint_partial && 0U != modbus_unit_matches(p_parser, byte)) {
-                /* The byte was not a checkpoint command; it can start a Modbus frame. */
-                proto_checkpoint_reset(&p_parser->checkpoint);
-                modbus_start(p_parser, byte);
-                return PROTO_RX_MORE;
-            }
-            return PROTO_RX_INVALID;
+            return discard_until_gap(p_parser, PROTO_RX_INVALID);
         default:
-            return (0U != prefix_invalid) ? PROTO_RX_INVALID : PROTO_RX_MORE;
+            return PROTO_RX_MORE;
     }
 }
 

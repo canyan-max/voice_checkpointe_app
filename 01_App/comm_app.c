@@ -19,7 +19,7 @@
 #define COMM_POLL_MS               (5U)
 #define COMM_RX_CHUNK              (64U)
 #define COMM_PAYLOAD_BYTES         (512U)
-#define COMM_RX_GAP_MS             (100U)
+#define COMM_SLAVE_RX_QUIET_MS     (5U)   /* Confirm a gap using unchanged DMA progress. */
 #define COMM_TX_TIMEOUT_MS         (50U)
 #define COMM_MODBUS_TX_TIMEOUT_MS  (350U) /* Up to 255 bytes at 9600 baud. */
 #define COMM_MODBUS_TURNAROUND_MS  (5U)   /* More than 3.5 characters at 9600 baud. */
@@ -247,6 +247,7 @@ static void comm_task(void *p_parameter) {
                (unsigned int)comm_protocol_service_checkpoint_id(&s_protocol));
     uint32_t    last_activity_ms = plat_tick_get_ms();
     uint16_t    last_progress    = 0U;
+    uint8_t     gap_handled      = 1U;
     UBaseType_t stack_min_words  = COMM_STACK_WORDS;
     for (;;) {
         uint16_t       size     = 0U;
@@ -264,10 +265,12 @@ static void comm_task(void *p_parameter) {
             const uint32_t gap_ms = (uint32_t)(now_ms - last_activity_ms);
             if (0U != size || last_progress != progress) {
                 last_activity_ms = now_ms;
-            } else if (COMM_RX_GAP_MS <= gap_ms) {
+                gap_handled      = 0U;
+            } else if (0U == gap_handled && COMM_SLAVE_RX_QUIET_MS <= gap_ms) {
                 const uint32_t partial_bytes = comm_protocol_service_partial_size(&s_protocol);
+                comm_protocol_service_reset(&s_protocol);
+                gap_handled = 1U;
                 if (0U != partial_bytes) {
-                    comm_protocol_service_reset(&s_protocol);
                     plat_log_w("COMM RX partial timeout: bytes=%lu gap=%lu ms",
                                (unsigned long)partial_bytes, (unsigned long)gap_ms);
                 }

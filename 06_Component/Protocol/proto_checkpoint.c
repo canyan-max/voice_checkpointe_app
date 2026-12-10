@@ -12,7 +12,6 @@
 /* define   -----------------------------------------------------------------*/
 #define REQUEST_TAIL (0x9FU)
 #define REPLY_TAIL   (0xAFU)
-#define QUERY_ID     (0xFFU)
 #define REPEAT_MAX             (16U)
 #define ITEM_MAX               (3U)
 
@@ -36,6 +35,21 @@ static uint8_t command_is_valid(uint8_t command) {
                      (command <= PROTO_CHECKPOINT_FEATURES));
 }
 
+static uint16_t request_text_limit(uint8_t command) {
+    switch (command) {
+        case PROTO_CHECKPOINT_VOICE_1:
+        case PROTO_CHECKPOINT_VOICE_2:
+        case PROTO_CHECKPOINT_VOICE_3:
+            return PROTO_CHECKPOINT_VOICE_TEXT_MAX_BYTES;
+        case PROTO_CHECKPOINT_DISPLAY_1:
+        case PROTO_CHECKPOINT_DISPLAY_2:
+        case PROTO_CHECKPOINT_DISPLAY_3:
+            return PROTO_CHECKPOINT_DISPLAY_TEXT_MAX_BYTES;
+        default:
+            return 0U;
+    }
+}
+
 static proto_checkpoint_result_t finish_request(const proto_checkpoint_parser_t *p_parser,
                                                 uint8_t                          tail,
                                                 proto_checkpoint_request_t      *p_request) {
@@ -43,12 +57,10 @@ static proto_checkpoint_result_t finish_request(const proto_checkpoint_parser_t 
         return PROTO_CHECKPOINT_INVALID;
     }
 
-    if (p_parser->id != p_parser->device_id) {
-        if ((QUERY_ID != p_parser->id) || (PROTO_CHECKPOINT_DEVICE_ID != p_parser->command) ||
-            (1U != p_parser->length) || (QUERY_ID != p_parser->p_payload[0U])) {
-            return (p_parser->sum == p_parser->wire_sum) ? PROTO_CHECKPOINT_IGNORED
-                                                         : PROTO_CHECKPOINT_INVALID;
-        }
+    if (PROTO_CHECKPOINT_DISCOVERY_ID == p_parser->id &&
+        (PROTO_CHECKPOINT_QUERY != p_parser->p_payload[0U] ||
+         p_parser->sum != p_parser->wire_sum)) {
+        return PROTO_CHECKPOINT_IGNORED;
     }
 
     p_request->id      = p_parser->id;
@@ -90,19 +102,9 @@ uint8_t proto_checkpoint_payload_valid(const proto_checkpoint_request_t *p_reque
         return 0U;
     }
 
-    switch (p_request->command) {
-        case PROTO_CHECKPOINT_VOICE_1:
-        case PROTO_CHECKPOINT_VOICE_2:
-        case PROTO_CHECKPOINT_VOICE_3:
-            return text_valid(p_request->p_payload, p_request->length,
-                              PROTO_CHECKPOINT_VOICE_TEXT_MAX_BYTES);
-        case PROTO_CHECKPOINT_DISPLAY_1:
-        case PROTO_CHECKPOINT_DISPLAY_2:
-        case PROTO_CHECKPOINT_DISPLAY_3:
-            return text_valid(p_request->p_payload, p_request->length,
-                              PROTO_CHECKPOINT_DISPLAY_TEXT_MAX_BYTES);
-        default:
-            break;
+    const uint16_t text_limit = request_text_limit(p_request->command);
+    if (0U != text_limit) {
+        return text_valid(p_request->p_payload, p_request->length, text_limit);
     }
     if (1U != p_request->length) {
         return 0U;
@@ -192,13 +194,20 @@ proto_checkpoint_result_t proto_checkpoint_feed(proto_checkpoint_parser_t  *p_pa
 
     switch ((receive_state_t)p_parser->state) {
         case RECEIVE_ID:
+            if (p_parser->device_id != byte && PROTO_CHECKPOINT_DISCOVERY_ID != byte) {
+                return PROTO_CHECKPOINT_IGNORED;
+            }
             p_parser->id    = byte;
             p_parser->state = RECEIVE_COMMAND;
             break;
         case RECEIVE_COMMAND:
+            if (PROTO_CHECKPOINT_DISCOVERY_ID == p_parser->id &&
+                PROTO_CHECKPOINT_DEVICE_ID != byte) {
+                proto_checkpoint_reset(p_parser);
+                return PROTO_CHECKPOINT_IGNORED;
+            }
             if (0U == command_is_valid(byte)) {
-                /* With no fixed start byte, this byte could be the next ID. */
-                p_parser->id = byte;
+                proto_checkpoint_reset(p_parser);
                 return PROTO_CHECKPOINT_INVALID;
             }
             p_parser->command = byte;
@@ -208,18 +217,22 @@ proto_checkpoint_result_t proto_checkpoint_feed(proto_checkpoint_parser_t  *p_pa
             p_parser->length = (uint16_t)((uint16_t)byte << 8U);
             p_parser->state  = RECEIVE_LENGTH_LOW;
             break;
-        case RECEIVE_LENGTH_LOW:
+        case RECEIVE_LENGTH_LOW: {
             p_parser->length |= byte;
+            const uint16_t text_limit = request_text_limit(p_parser->command);
+            if ((p_parser->length > p_parser->capacity) ||
+                ((0U != text_limit) ? (p_parser->length > text_limit) : (1U != p_parser->length))) {
+                proto_checkpoint_reset(p_parser);
+                return PROTO_CHECKPOINT_INVALID;
+            }
             p_parser->received = 0U;
             p_parser->sum      = 0U;
             p_parser->state    = (0U == p_parser->length) ? RECEIVE_SUM_HIGH : RECEIVE_PAYLOAD;
             break;
+        }
         case RECEIVE_PAYLOAD:
-            /* Consume oversized frames without writing any of their payload. */
-            if (p_parser->length <= p_parser->capacity) {
-                p_parser->p_payload[p_parser->received] = byte;
-            }
-            p_parser->sum = (uint16_t)(p_parser->sum + byte);
+            p_parser->p_payload[p_parser->received] = byte;
+            p_parser->sum                           = (uint16_t)(p_parser->sum + byte);
             p_parser->received++;
             if (p_parser->received == p_parser->length) {
                 p_parser->state = RECEIVE_SUM_HIGH;
