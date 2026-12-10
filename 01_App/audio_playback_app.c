@@ -60,8 +60,7 @@
 #define AUDIO_APP_PLAYER_NOTIFY_DMA_FULL      (1UL << 5)
 #define AUDIO_APP_PLAYER_NOTIFY_DMA_ERROR     (1UL << 6)
 #define AUDIO_APP_PLAYER_NOTIFY_DECODE_DONE   (1UL << 7)
-
-
+#define AUDIO_APP_PLAYER_NOTIFY_MEDIA       (1UL << 8)
 
 typedef enum AUDIO_APP_PLAYER_COMMAND_TYPE_T
 {
@@ -160,6 +159,8 @@ static uint8_t s_output_features = CHECKPOINT_CONFIG_FEATURE_DEFAULT;
 static uint8_t s_output_led_mode = CHECKPOINT_CONFIG_LED_MODE_DEFAULT;
 static uint8_t s_active_features;
 static uint8_t s_active_led_mode;
+static uint8_t           s_media_active;
+static uint8_t           s_media_stop_pending;
 static TaskHandle_t  audio_app_player_task_handle;
 static TaskHandle_t  audio_app_decoder_task_handle;
 static volatile uint8_t audio_app_ignore_output_events;
@@ -1021,6 +1022,27 @@ static void audio_app_replacement_cancel(audio_app_player_runtime_t *p_runtime) 
     }
 }
 
+static uint8_t audio_app_media_active(void) {
+    taskENTER_CRITICAL();
+    const uint8_t active = s_media_active;
+    taskEXIT_CRITICAL();
+    return active;
+}
+
+static void audio_app_media_stop_process(audio_app_player_runtime_t *p_runtime) {
+    if (0U == audio_app_media_active()) {
+        return;
+    }
+    audio_app_replacement_cancel(p_runtime);
+    if (0U == p_runtime->emergency_active) {
+        /* Also abort any caption still scrolling after normal audio ended. */
+        (void)audio_app_stop_handle(p_runtime);
+    }
+    taskENTER_CRITICAL();
+    s_media_stop_pending = 0U;
+    taskEXIT_CRITICAL();
+}
+
 static void audio_app_play_start(const audio_app_player_command_t *p_command,
                                  audio_app_player_runtime_t       *p_runtime) {
     if (0U != p_runtime->voice_idle_unconfirmed) {
@@ -1056,7 +1078,8 @@ static void audio_app_play_handle(const audio_app_player_command_t *p_command,
                                   audio_app_player_runtime_t       *p_runtime) {
     const audio_player_service_state_t state = audio_player_service_state_get(
         &audio_app_player_service);
-    if (0U != p_runtime->emergency_active || AUDIO_PLAYER_SERVICE_STATE_EMERGENCY == state ||
+    if ((AUDIO_PLAYBACK_ORIGIN_MEDIA != p_command->origin && 0U != audio_app_media_active()) ||
+        0U != p_runtime->emergency_active || AUDIO_PLAYER_SERVICE_STATE_EMERGENCY == state ||
         AUDIO_PLAYER_SERVICE_STATE_ERROR == state) {
         audio_app_play_reject(p_command, PLATFORM_ERR_BUSY);
         return;
@@ -1125,7 +1148,7 @@ static void audio_app_player_commands_process(
                 break;
 
             case AUDIO_APP_PLAYER_COMMAND_STOP:
-                if (0U == p_runtime->emergency_active) {
+                if (0U == p_runtime->emergency_active && 0U == audio_app_media_active()) {
                     audio_app_replacement_cancel(p_runtime);
                     (void)audio_app_stop_handle(p_runtime);
                 }
@@ -1401,6 +1424,9 @@ static void audio_app_player_task(void *p_parameter)
         /* Consume old-session events and cleanup before accepting new work. */
         audio_app_mp3_events_process(notify_bits, &runtime);
         audio_app_decoder_completion_process(notify_bits, &runtime);
+        if (0U != (notify_bits & AUDIO_APP_PLAYER_NOTIFY_MEDIA)) {
+            audio_app_media_stop_process(&runtime);
+        }
         if(0U != (notify_bits & AUDIO_APP_PLAYER_NOTIFY_COMMAND))
         {
             audio_app_player_commands_process(&runtime);
@@ -1620,7 +1646,8 @@ static platform_err_t audio_app_mp3_enqueue(const audio_app_player_command_t *p_
         NULL == audio_app_player_task_handle) {
         return PLATFORM_ERR_PARAM;
     }
-    if (pdPASS != xQueueSend(audio_app_player_command_queue, p_command, 0U)) {
+    if (0U != audio_app_media_active() ||
+        pdPASS != xQueueSend(audio_app_player_command_queue, p_command, 0U)) {
         return PLATFORM_ERR_BUSY;
     }
     (void)xTaskNotify(audio_app_player_task_handle, AUDIO_APP_PLAYER_NOTIFY_COMMAND, eSetBits);
@@ -1710,8 +1737,10 @@ platform_err_t audio_playback_app_voice_request(
 
     uint8_t slot = AUDIO_APP_VOICE_SLOT_COUNT;
     taskENTER_CRITICAL();
-    if (AUDIO_PLAYBACK_ORIGIN_LOCAL != p_request->origin ||
-        (0U == s_voice_slots[0U].reserved && 0U == s_voice_slots[1U].reserved)) {
+    const uint8_t media_prompt = (AUDIO_PLAYBACK_ORIGIN_MEDIA == p_request->origin);
+    const uint8_t prompt = (AUDIO_PLAYBACK_ORIGIN_LOCAL == p_request->origin || 0U != media_prompt);
+    if ((0U == s_media_active || 0U != media_prompt) &&
+        (0U == prompt || (0U == s_voice_slots[0U].reserved && 0U == s_voice_slots[1U].reserved))) {
         for (uint8_t index = 0U; index < AUDIO_APP_VOICE_SLOT_COUNT; ++index) {
             if (0U == s_voice_slots[index].reserved) {
                 s_voice_slots[index].reserved = 1U;
@@ -1773,6 +1802,9 @@ platform_err_t audio_playback_app_stop(void) {
     {
         return PLATFORM_ERR_HW;
     }
+    if (0U != audio_app_media_active()) {
+        return PLATFORM_ERR_BUSY;
+    }
     memset(&command, 0, sizeof(command));
     command.type = AUDIO_APP_PLAYER_COMMAND_STOP;
     if(pdPASS != xQueueSend(audio_app_player_command_queue, &command, 0U))
@@ -1783,6 +1815,32 @@ platform_err_t audio_playback_app_stop(void) {
                       AUDIO_APP_PLAYER_NOTIFY_COMMAND,
                       eSetBits);
     return PLATFORM_ERR_OK;
+}
+
+void audio_playback_app_media_begin(void) {
+    taskENTER_CRITICAL();
+    s_media_active       = 1U;
+    s_media_stop_pending = (NULL != audio_app_player_task_handle);
+    taskEXIT_CRITICAL();
+    /* A separate notification can interrupt playback even if its command queue is full. */
+    if (NULL != audio_app_player_task_handle) {
+        (void)xTaskNotify(audio_app_player_task_handle, AUDIO_APP_PLAYER_NOTIFY_MEDIA, eSetBits);
+    }
+}
+
+uint8_t audio_playback_app_media_ready(void) {
+    taskENTER_CRITICAL();
+    const uint8_t ready = (0U != s_media_active && 0U == s_media_stop_pending &&
+                           0U == audio_app_decoder_inflight);
+    taskEXIT_CRITICAL();
+    return ready;
+}
+
+void audio_playback_app_media_end(void) {
+    taskENTER_CRITICAL();
+    s_media_active       = 0U;
+    s_media_stop_pending = 0U;
+    taskEXIT_CRITICAL();
 }
 
 void audio_playback_app_outputs_set(uint8_t features, uint8_t led_mode) {

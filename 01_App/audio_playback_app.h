@@ -33,6 +33,7 @@ typedef enum AUDIO_PLAYBACK_ORIGIN_T {
     AUDIO_PLAYBACK_ORIGIN_COMM,
     AUDIO_PLAYBACK_ORIGIN_PIR,
     AUDIO_PLAYBACK_ORIGIN_RTC,
+    AUDIO_PLAYBACK_ORIGIN_MEDIA, /* Prompts for import and firmware upgrade. */
     AUDIO_PLAYBACK_ORIGIN_NUM,
 } audio_playback_origin_t;
 
@@ -68,6 +69,11 @@ platform_err_t audio_playback_app_voice_speak(bsp_voice_synthesis_encoding_t enc
                                               const uint8_t                 *p_text,
                                               uint16_t                       text_size);
 platform_err_t audio_playback_app_stop(void);
+/* The board media flow owns this window. Stops normal playback asynchronously;
+ * ready means the player has handled the stop and the decoder has released its source. */
+void           audio_playback_app_media_begin(void);
+uint8_t        audio_playback_app_media_ready(void);
+void           audio_playback_app_media_end(void);
 platform_err_t audio_playback_app_emergency_set(uint8_t is_active);
 /* Normal playback samples these settings when it starts. */
 void    audio_playback_app_outputs_set(uint8_t features, uint8_t led_mode);

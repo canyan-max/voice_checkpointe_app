@@ -195,6 +195,8 @@ static DRESULT sd_disk_read (
     return RES_PARERR;
 
 /* add user code end sd_disk_read 0 */
+/* Keep this marker with the patch outside the generated user code blocks. */
+#define CHECKPOINT_SD_DISKIO_STATUS_PATCH_PRESENT
 	
 	if(count > 1)
 	{
@@ -328,5 +330,8 @@ static DRESULT sd_disk_ioctl (
 }
 
 /* add user code begin 1 */
-
+/* Fail the build if generation overwrites the patch above. */
+#ifndef CHECKPOINT_SD_DISKIO_STATUS_PATCH_PRESENT
+#error "sd_diskio.c: restore the checkpoint SD disk status patch after code generation."
+#endif
 /* add user code end 1 */

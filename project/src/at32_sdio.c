@@ -1012,6 +1012,8 @@ sd_error_status_type sdio_command_data_send(sdio_command_struct_type *sdio_cmd_i
   {
     return SD_INVALID_PARAMETER;
   }
+/* Keep this marker with the patch outside the generated user code blocks. */
+#define CHECKPOINT_SDIO_RX_PATCH_PRESENT
   /* Let SDIO pause its clock if preemption delays draining the receive FIFO. */
   const uint8_t use_rx_flow_control =
       (SD_TRANSFER_POLLING_MODE == device_mode) &&
@@ -2656,7 +2658,10 @@ void sd_dma_config(uint32_t *mbuf, uint32_t buf_size, dma_dir_type dir)
 #endif
 
 /* add user code begin 2 */
-
+/* Fail the build if generation overwrites the patch above. */
+#ifndef CHECKPOINT_SDIO_RX_PATCH_PRESENT
+#error "at32_sdio.c: restore the checkpoint SDIO receive patch after code generation."
+#endif
 /* add user code end 2 */
 
 /**

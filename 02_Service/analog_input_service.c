@@ -13,7 +13,7 @@
 
 /* define   -------------------------------------------------------------------------------------*/
 #define ANALOG_INPUT_ADC_MAX_RAW (4095U)
-#define ANALOG_INPUT_ADC_REF_MV (3164U) /* VREF+ measured on the current board. */
+#define ANALOG_INPUT_ADC_REF_MV (3300U) /* Nominal board VREF+. */
 #define ANALOG_INPUT_DIVIDER_GAIN (11U) /* 100 kOhm high side, 10 kOhm low side. */
 
 /* typedef --------------------------------------------------------------------------------------*/

@@ -270,11 +270,11 @@ static void board_poll_analog(uint32_t now_ms, bool camera_ready) {
         plat_log_w("ADC sample unavailable: ret=%d", (int)snapshot_ret);
         return;
     }
-    plat_log_i("ADC sample: PA0 raw=%u valid=%u PA1 raw=%u input=%lu mV valid=%u "
-               "errors=%lu last_err=%d",
-               (unsigned int)sample.audio_raw, (unsigned int)sample.audio_valid,
-               (unsigned int)sample.input_raw, (unsigned long)sample.input_mv,
-               (unsigned int)sample.input_valid, (unsigned long)s_error_count, (int)s_last_error);
+//    plat_log_i("ADC sample: PA0 raw=%u valid=%u PA1 raw=%u input=%lu mV valid=%u " \
+//               "errors=%lu last_err=%d", \
+//               (unsigned int)sample.audio_raw, (unsigned int)sample.audio_valid, \
+//               (unsigned int)sample.input_raw, (unsigned long)sample.input_mv, \
+//               (unsigned int)sample.input_valid, (unsigned long)s_error_count, (int)s_last_error);
 }
 
 static void board_poll_task(void *p_context) {
@@ -322,7 +322,7 @@ static void board_poll_task(void *p_context) {
 /* exported functions ---------------------------------------------------------------------------*/
 void board_poll_app_prepare(uint8_t volume_level) {
     plat_log_i("Board keys: SW3/SW4 click=volume, "
-               "hold SW3=media import selection, hold SW4=OTA selection");
+               "hold SW3=import, hold SW4=OTA (both stop playback)");
     plat_log_i("Board keys: double-click SW3=QSPI MP3 id 1, SW4=id 2");
     s_volume_level           = volume_level;
     s_volume_lock            = xSemaphoreCreateMutexStatic(&s_volume_lock_storage);

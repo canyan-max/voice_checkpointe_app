@@ -27,7 +27,8 @@
 
 /* typedef --------------------------------------------------------------------------------------*/
 typedef enum BOARD_MEDIA_REQUEST_T {
-    BOARD_MEDIA_REQUEST_TF = 1U,
+    BOARD_MEDIA_REQUEST_NONE = 0U,
+    BOARD_MEDIA_REQUEST_TF,
     BOARD_MEDIA_REQUEST_USB,
     BOARD_MEDIA_REQUEST_AUDIO_IMPORT_TF,
     BOARD_MEDIA_REQUEST_AUDIO_IMPORT_USB,
@@ -63,6 +64,9 @@ typedef struct BOARD_MEDIA_MENU_T {
     uint8_t                  request_pending;
     uint8_t                  active;
     uint8_t                  select_import;
+    uint8_t                  audio_reserved;
+    uint8_t                  prompt_pending;
+    board_media_request_t    choice;
     board_media_feedback_t   feedback;
     uint32_t                 feedback_events;
     uint32_t                 feedback_since_ms;
@@ -373,6 +377,7 @@ static void board_media_feedback_poll(board_media_menu_t *p_menu, uint32_t now_m
         .text_size    = size,
         .repeat_count = 1U,
         .pf_complete  = (0U != restart_after_voice) ? board_media_reboot_voice_complete : NULL,
+        .origin       = AUDIO_PLAYBACK_ORIGIN_MEDIA,
     };
     if (0U != restart_after_voice) {
         p_menu->reboot_wait_ms = now_ms;
@@ -399,7 +404,7 @@ static void board_media_menu_start_failed(board_media_menu_t *p_menu, uint32_t n
     plat_log_i("OTA select again: click SW3=TF, click SW4=USB");
 }
 
-static void board_media_menu_prompt(uint8_t select_import) {
+static platform_err_t board_media_menu_prompt(uint8_t select_import) {
     /* GBK: 短按三号键选择存储卡，短按四号键选择优盘。 */
     static const uint8_t s_voice_gbk[] = {
         0xB6U, 0xCCU, 0xB0U, 0xB4U, 0xC8U, 0xFDU, 0xBAU, 0xC5U, 0xBCU, 0xFCU, 0xD1U,
@@ -428,10 +433,45 @@ static void board_media_menu_prompt(uint8_t select_import) {
         .p_caption_gbk = (0U != select_import) ? s_import_caption : s_caption,
         .caption_size = ((0U != select_import) ? sizeof(s_import_caption) : sizeof(s_caption)) - 1U,
         .caption_cycles = 1U,
+        .origin         = AUDIO_PLAYBACK_ORIGIN_MEDIA,
     };
-    const platform_err_t ret = audio_playback_app_voice_request(&request);
-    if (PLATFORM_ERR_OK != ret) {
-        plat_log_w("Media selection prompt not queued: ret=%d", (int)ret);
+    return audio_playback_app_voice_request(&request);
+}
+
+static const char *board_media_operation_name(uint8_t select_import) {
+    return (0U != select_import) ? "AUDIO_IMPORT" : "OTA";
+}
+
+static void board_media_selection_poll(board_media_menu_t *p_menu, uint32_t now_ms) {
+    if (BOARD_MEDIA_MENU_SELECT != p_menu->state || 0U == audio_playback_app_media_ready()) {
+        return;
+    }
+    if (BOARD_MEDIA_REQUEST_NONE != p_menu->choice) {
+        const board_media_request_t request = p_menu->choice;
+        p_menu->choice                      = BOARD_MEDIA_REQUEST_NONE;
+        p_menu->prompt_pending              = 0U;
+        if (0U != board_media_submit(request)) {
+            const uint8_t usb       = (BOARD_MEDIA_REQUEST_USB == request ||
+                                       BOARD_MEDIA_REQUEST_AUDIO_IMPORT_USB == request);
+            p_menu->request_pending = 1U;
+            plat_log_i("%s %s queued after playback cleanup",
+                       board_media_operation_name(p_menu->select_import),
+                       (0U != usb) ? "USB" : "TF");
+        } else if (0U != p_menu->select_import) {
+            p_menu->since_ms = now_ms;
+            board_media_feedback_set(p_menu, BOARD_MEDIA_FEEDBACK_IMPORT_FAILED, now_ms);
+            plat_log_w("AUDIO_IMPORT request not queued");
+        } else {
+            board_media_menu_start_failed(p_menu, now_ms);
+        }
+    } else if (0U != p_menu->prompt_pending) {
+        const platform_err_t ret = board_media_menu_prompt(p_menu->select_import);
+        if (PLATFORM_ERR_BUSY != ret) {
+            p_menu->prompt_pending = 0U;
+            if (PLATFORM_ERR_OK != ret) {
+                plat_log_w("Media selection prompt not queued: ret=%d", (int)ret);
+            }
+        }
     }
 }
 
@@ -439,8 +479,24 @@ static void board_media_menu_timeout(board_media_menu_t *p_menu, uint32_t now_ms
     if (0U == p_menu->request_pending && BOARD_MEDIA_MENU_IDLE != p_menu->state &&
         (uint32_t)(now_ms - p_menu->since_ms) >= BOARD_MEDIA_MENU_TIMEOUT_MS) {
         p_menu->state = BOARD_MEDIA_MENU_IDLE;
-        plat_log_i("%s selection timed out",
-                   (0U != p_menu->select_import) ? "AUDIO_IMPORT" : "OTA");
+        if (0U == audio_playback_app_media_ready()) {
+            plat_log_w("%s playback cleanup timed out",
+                       board_media_operation_name(p_menu->select_import));
+        }
+        plat_log_i("%s selection timed out", board_media_operation_name(p_menu->select_import));
+    }
+}
+
+static void board_media_audio_release_if_idle(board_media_menu_t *p_menu) {
+    if (0U == p_menu->audio_reserved || BOARD_MEDIA_MENU_IDLE != p_menu->state ||
+        0U != p_menu->active || 0U != p_menu->request_pending ||
+        BOARD_MEDIA_FEEDBACK_NONE != p_menu->feedback) {
+        return;
+    }
+    const board_media_reboot_t reboot = board_media_reboot_get();
+    if (BOARD_MEDIA_REBOOT_IDLE == reboot || BOARD_MEDIA_REBOOT_TIMED_OUT == reboot) {
+        p_menu->audio_reserved = 0U;
+        audio_playback_app_media_end();
     }
 }
 
@@ -505,9 +561,11 @@ void board_media_app_poll(uint32_t events, uint32_t now_ms) {
     board_media_feedback_poll(p_menu, now_ms);
     board_media_reboot_poll(now_ms);
     board_media_menu_timeout(p_menu, now_ms);
+    board_media_selection_poll(p_menu, now_ms);
+    board_media_audio_release_if_idle(p_menu);
 }
 
-/* Return nonzero when the upgrade menu owns the key event. */
+/* Return nonzero when the media menu owns the key event. */
 uint8_t board_media_app_handle_key(uint8_t button_index, button_event_t event, uint32_t now_ms) {
     if (BOARD_MEDIA_SW3_INDEX != button_index && BOARD_MEDIA_SW4_INDEX != button_index) {
         return 0U;
@@ -515,9 +573,8 @@ uint8_t board_media_app_handle_key(uint8_t button_index, button_event_t event, u
     board_media_menu_t *const  p_menu = &s_menu;
     const board_media_reboot_t reboot = board_media_reboot_get();
     if (0U != p_menu->request_pending || 0U != p_menu->active ||
-        (BOARD_MEDIA_REBOOT_IDLE != reboot && BOARD_MEDIA_REBOOT_TIMED_OUT != reboot) ||
-        (BOARD_MEDIA_FEEDBACK_IMPORT_DONE == p_menu->feedback &&
-         0U != (p_menu->feedback_events & BOARD_MEDIA_EVENT_CONFIG_OK))) {
+        (BOARD_MEDIA_MENU_IDLE == p_menu->state && BOARD_MEDIA_FEEDBACK_NONE != p_menu->feedback) ||
+        (BOARD_MEDIA_REBOOT_IDLE != reboot && BOARD_MEDIA_REBOOT_TIMED_OUT != reboot)) {
         return 1U;
     }
 
@@ -531,6 +588,12 @@ uint8_t board_media_app_handle_key(uint8_t button_index, button_event_t event, u
         p_menu->since_ms      = now_ms;
         p_menu->pressed_mask  = 0U;
         p_menu->feedback      = BOARD_MEDIA_FEEDBACK_NONE;
+        p_menu->prompt_pending = 0U;
+        p_menu->choice         = BOARD_MEDIA_REQUEST_NONE;
+        p_menu->audio_reserved = 1U;
+        plat_log_i("%s %s: requesting playback stop",
+                   board_media_operation_name(p_menu->select_import), (0U != sw4) ? "SW4" : "SW3");
+        audio_playback_app_media_begin();
         return 1U;
     }
 
@@ -538,11 +601,11 @@ uint8_t board_media_app_handle_key(uint8_t button_index, button_event_t event, u
         const uint8_t entry_button = (0U != p_menu->select_import) ? BOARD_MEDIA_SW3_INDEX
                                                                    : BOARD_MEDIA_SW4_INDEX;
         if (BUTTON_EVENT_RELEASE == event && entry_button == button_index) {
-            p_menu->state    = BOARD_MEDIA_MENU_SELECT;
-            p_menu->since_ms = now_ms;
+            p_menu->state          = BOARD_MEDIA_MENU_SELECT;
+            p_menu->since_ms       = now_ms;
+            p_menu->prompt_pending = 1U;
             plat_log_i("%s select: click SW3=TF, click SW4=USB, hold SW4=cancel",
-                       (0U != p_menu->select_import) ? "AUDIO_IMPORT" : "OTA");
-            board_media_menu_prompt(p_menu->select_import);
+                       board_media_operation_name(p_menu->select_import));
         }
         return 1U;
     }
@@ -553,28 +616,22 @@ uint8_t board_media_app_handle_key(uint8_t button_index, button_event_t event, u
     } else if (BUTTON_EVENT_LONG_PRESS == event) {
         p_menu->pressed_mask &= (uint8_t)~button_mask;
         if (0U != sw4) {
-            p_menu->state = BOARD_MEDIA_MENU_IDLE;
-            plat_log_i("%s selection canceled",
-                       (0U != p_menu->select_import) ? "AUDIO_IMPORT" : "OTA");
+            p_menu->state    = BOARD_MEDIA_MENU_IDLE;
+            p_menu->feedback = BOARD_MEDIA_FEEDBACK_NONE;
+            board_media_audio_release_if_idle(p_menu);
+            plat_log_i("%s selection canceled", board_media_operation_name(p_menu->select_import));
         }
     } else if (BUTTON_EVENT_DOUBLE_CLICK == event) {
         p_menu->pressed_mask &= (uint8_t)~button_mask;
     } else if (BUTTON_EVENT_CLICK == event && 0U != (p_menu->pressed_mask & button_mask)) {
-        p_menu->pressed_mask                = 0U;
-        const board_media_request_t request = (0U != p_menu->select_import)
-                                                  ? ((0U != sw4)
-                                                         ? BOARD_MEDIA_REQUEST_AUDIO_IMPORT_USB
-                                                         : BOARD_MEDIA_REQUEST_AUDIO_IMPORT_TF)
-                                                  : ((0U != sw4) ? BOARD_MEDIA_REQUEST_USB
-                                                                 : BOARD_MEDIA_REQUEST_TF);
-        if (0U != board_media_submit(request)) {
-            p_menu->request_pending = 1U;
-        } else if (0U != p_menu->select_import) {
-            p_menu->since_ms = now_ms;
-            board_media_feedback_set(p_menu, BOARD_MEDIA_FEEDBACK_IMPORT_FAILED, now_ms);
-            plat_log_w("AUDIO_IMPORT request not queued");
-        } else {
-            board_media_menu_start_failed(p_menu, now_ms);
+        p_menu->pressed_mask = 0U;
+        if (BOARD_MEDIA_REQUEST_NONE == p_menu->choice) {
+            if (0U != p_menu->select_import) {
+                p_menu->choice = (0U != sw4) ? BOARD_MEDIA_REQUEST_AUDIO_IMPORT_USB
+                                             : BOARD_MEDIA_REQUEST_AUDIO_IMPORT_TF;
+            } else {
+                p_menu->choice = (0U != sw4) ? BOARD_MEDIA_REQUEST_USB : BOARD_MEDIA_REQUEST_TF;
+            }
         }
     }
     return 1U;
