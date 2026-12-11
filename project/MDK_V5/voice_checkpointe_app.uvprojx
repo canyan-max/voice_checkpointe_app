@@ -339,7 +339,7 @@
               <MiscControls></MiscControls>
               <Define>AT32F435VGT7, USE_STDPERIPH_DRIVER, USE_DEBUG_LOG, LFS_DEFINES=lfs_config.h</Define>
               <Undefine></Undefine>
-              <IncludePath>..\..\libraries\drivers\inc;..\..\libraries\cmsis\cm4\core_support;..\..\libraries\cmsis\cm4\device_support;..\inc;..\..\00_Project_Config;..\..\01_App;..\..\02_Service;..\..\04_Impl\mcu_at32;..\..\03_Platform\bsp;..\..\03_Platform\comm;..\..\03_Platform\mcu_interface;..\..\06_Component\EasyLog\Src;..\..\06_Component\EasyLog\Inc;..\..\06_Component\Kfifo;..\..\06_Component\Minimp3;..\..\06_Component\ExternalChip\CS4344;..\..\06_Component\ExternalChip\TPA3116;..\..\06_Component\ExternalChip\VTX316;..\..\06_Component\ExternalChip\CAT5171;..\..\06_Component\ExternalChip\GT20L16S1Y;..\..\06_Component\ExternalChip\SPI_NOR;..\..\06_Component\ExternalChip\E27_D;..\..\06_Component\Button;..\..\06_Component\Protocol;..\..\06_Component\Littlefs;..\..\06_Component\FirmwareCrypto\Monocypher;..\..\06_Component\FirmwareCrypto\TinyCrypt\include;../../middlewares/usb_drivers/inc;../../middlewares/3rd_party/fatfs/source;../../middlewares/freertos/source/include;../../middlewares/freertos/source/portable/memmang;../../middlewares/freertos/source/portable/GCC/ARM_CM4F</IncludePath>
+              <IncludePath>..\..\libraries\drivers\inc;..\..\libraries\cmsis\cm4\core_support;..\..\libraries\cmsis\cm4\device_support;..\inc;..\..\00_Project_Config;..\..\01_App;..\..\02_Service;..\..\04_Impl\mcu_at32;..\..\03_Platform\bsp;..\..\03_Platform\comm;..\..\03_Platform\mcu_interface;..\..\06_Component\EasyLog\Src;..\..\06_Component\EasyLog\Inc;..\..\06_Component\Kfifo;..\..\06_Component\Minimp3;..\..\06_Component\ExternalChip\CS4344;..\..\06_Component\ExternalChip\TPA3116;..\..\06_Component\ExternalChip\VTX316;..\..\06_Component\ExternalChip\CAT5171;..\..\06_Component\ExternalChip\HT24C256;..\..\06_Component\ExternalChip\GT20L16S1Y;..\..\06_Component\ExternalChip\SPI_NOR;..\..\06_Component\ExternalChip\E27_D;..\..\06_Component\Button;..\..\06_Component\Protocol;..\..\06_Component\Littlefs;..\..\06_Component\FirmwareCrypto\Monocypher;..\..\06_Component\FirmwareCrypto\TinyCrypt\include;../../middlewares/usb_drivers/inc;../../middlewares/3rd_party/fatfs/source;../../middlewares/freertos/source/include;../../middlewares/freertos/source/portable/memmang;../../middlewares/freertos/source/portable/GCC/ARM_CM4F</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -748,6 +748,16 @@
               <FilePath>..\..\01_App\checkpoint_runtime.c</FilePath>
             </File>
             <File>
+              <FileName>checkpoint_persist_app.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\01_App\checkpoint_persist_app.c</FilePath>
+            </File>
+            <File>
+              <FileName>i2c_access_port.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\01_App\i2c_access_port.c</FilePath>
+            </File>
+            <File>
               <FileName>qspi_access_port.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\01_App\qspi_access_port.c</FilePath>
@@ -796,6 +806,11 @@
               <FileName>board_poll_app.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\01_App\board_poll_app.c</FilePath>
+            </File>
+            <File>
+              <FileName>eeprom_slot_bench_app.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\01_App\eeprom_slot_bench_app.c</FilePath>
             </File>
             <File>
               <FileName>board_poll_app.h</FileName>
@@ -943,6 +958,16 @@
               <FilePath>..\..\02_Service\checkpoint_config_storage.c</FilePath>
             </File>
             <File>
+              <FileName>eeprom_self_test_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\02_Service\eeprom_self_test_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>eeprom_slot_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\02_Service\eeprom_slot_service.c</FilePath>
+            </File>
+            <File>
               <FileName>checkpoint_config.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\..\02_Service\checkpoint_config.h</FilePath>
@@ -1061,6 +1086,11 @@
               <FileName>bsp_audio_output.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\..\03_Platform\bsp\bsp_audio_output.h</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_eeprom.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\03_Platform\bsp\bsp_eeprom.c</FilePath>
             </File>
             <File>
               <FileName>bsp_audio_volume.c</FileName>
@@ -1321,6 +1351,11 @@
               <FileName>vtx316.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\..\06_Component\ExternalChip\VTX316\vtx316.h</FilePath>
+            </File>
+            <File>
+              <FileName>ht24c256.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\06_Component\ExternalChip\HT24C256\ht24c256.c</FilePath>
             </File>
             <File>
               <FileName>cat5171.c</FileName>

@@ -26,6 +26,8 @@ extern "C" {
 /* variables ------------------------------------------------------------------------------------*/
 
 /* function  ------------------------------------------------------------------------------------*/
+/* Bench test only: call from startup after the bus, volume and board poll are ready. */
+void board_poll_app_eeprom_self_test(void);
 /* Prepare board volume before audio startup. Call only from startup. */
 void board_poll_app_prepare(uint8_t volume_level);
 /* Both COMM and the keys use the same serialized volume instance. */

@@ -26,7 +26,10 @@
 #include "bsp_rs485.h"
 #include "comm_app.h"
 #include "checkpoint_runtime.h"
+#include "checkpoint_persist_app.h"
 #include "qspi_access_port.h"
+#include "i2c_access_port.h"
+#include "eeprom_slot_bench_app.h"
 #include "firmware_upgrade_app.h"
 /* add user code end private includes */
 
@@ -37,6 +40,8 @@
 /* private define ------------------------------------------------------------*/
 /* add user code begin private define */
 #define START_MODEM_ENABLED                 (1U) /* Disable AT traffic for power measurements. */
+#define START_EEPROM_SLOT_BENCH             (0U) /* 1=half, 2=recover, 3=verify. */
+#define START_EEPROM_SELF_TEST              (0U) /* Bench test alongside the board poll task. */
 
 /* add user code end private define */
 
@@ -57,12 +62,12 @@
 
 /* private user code ---------------------------------------------------------*/
 /* add user code begin 0 */
-static const qspi_access_t *startup_storage_init(void) {
+static const qspi_access_t *startup_storage_init(uint8_t eeprom_ready) {
     const qspi_access_t *p_access = qspi_access_port_init();
     if (NULL == p_access) {
         plat_log_e("QSPI lock unavailable");
     }
-    if (0U == checkpoint_runtime_init(p_access)) {
+    if (0U == checkpoint_runtime_init(eeprom_ready)) {
         return NULL;
     }
     audio_import_app_log_catalog();
@@ -141,7 +146,7 @@ static void startup_media_start(const qspi_access_t *p_access) {
         .pf_remote_send = remote_modem_app_send_notify
 #endif
     };
-    if (0U == board_media_app_start(&media_io, p_access, checkpoint_runtime_import)) {
+    if (0U == board_media_app_start(&media_io, p_access, checkpoint_persist_app_import)) {
         plat_log_e("Board media task unavailable");
     }
 }
@@ -285,12 +290,27 @@ void start_or_test_f(void *pvParameters)
 
   /* add user code begin start_or_test_f 2 */
   const platform_err_t log_ret = plat_log_init();
+  const platform_err_t i2c_ret = i2c_access_port_init();
+  if (PLATFORM_ERR_OK != i2c_ret)
+  {
+    plat_log_e("Shared I2C lock init failed: ret=%d", (int)i2c_ret);
+  }
+#if START_EEPROM_SLOT_BENCH
+  if (PLATFORM_ERR_OK == i2c_ret)
+  {
+    eeprom_slot_bench_app_run(START_EEPROM_SLOT_BENCH);
+  }
+  else
+  {
+    plat_log_e("E2P_SLOT FAIL I2C unavailable");
+  }
+#endif
   const platform_err_t pir_irq_ret = bsp_edge_input_pir_init();
   if (PLATFORM_ERR_OK != pir_irq_ret)
   {
     plat_log_e("PIR IRQ init failed: ret=%d", (int)pir_irq_ret);
   }
-  const qspi_access_t *p_qspi_access = startup_storage_init();
+  const qspi_access_t *p_qspi_access = startup_storage_init(PLATFORM_ERR_OK == i2c_ret);
   startup_tf_presence_init();
   startup_audio_init(p_qspi_access, log_ret);
   if (PLATFORM_ERR_OK == pir_irq_ret)
@@ -314,6 +334,12 @@ void start_or_test_f(void *pvParameters)
 
   plat_log_i("Startup complete: stack_free=%lu words",
              (unsigned long)uxTaskGetStackHighWaterMark(NULL));
+#if START_EEPROM_SELF_TEST
+  if (PLATFORM_ERR_OK == i2c_ret)
+  {
+    board_poll_app_eeprom_self_test();
+  }
+#endif
   start_test_tasks_handle = NULL;
   vTaskDelete(NULL);
 

@@ -1,7 +1,7 @@
 /**
  **************************************************************************************************
  *@file               :   checkpoint_config_storage.c
- *@brief              :   Load and save checkpoint configuration through LittleFS.
+ *@brief              :   Persist checkpoint settings in EEPROM and read legacy QSPI settings.
  *@version            :   V1.0
  *@note               :   1 tab == 4 spaces!
  **************************************************************************************************
@@ -14,7 +14,6 @@
 /* define   -------------------------------------------------------------------------------------*/
 /* V2 adds LED mode, volume and feature bits after the V1 scalar settings. */
 #define CONFIG_PATH          "/checkpoint.cfg"
-#define CONFIG_TEMP_PATH     "/checkpoint.tmp"
 #define CONFIG_VERSION_V1    (1U)
 #define CONFIG_VERSION       (2U)
 #define CONFIG_MAGIC_BYTES   (4U)
@@ -34,10 +33,13 @@
 /* variables ------------------------------------------------------------------------------------*/
 /* Startup load and runtime saves are serialized; no large RTOS stack buffer. */
 _Static_assert(CONFIG_MAX_BYTES == CHECKPOINT_CONFIG_FILE_MAX_BYTES, "Configuration size mismatch");
+_Static_assert(CONFIG_MAX_BYTES <= EEPROM_SLOT_DATA_MAX, "Configuration does not fit EEPROM slot");
 static uint8_t             s_config_file[CONFIG_MAX_BYTES];
 static checkpoint_config_t s_import_config;
 static uint8_t             s_import_pending;
-static const uint8_t       s_config_magic[CONFIG_MAGIC_BYTES] = {'C', 'P', 'C', 'F'};
+static const uint8_t s_config_magic[CONFIG_MAGIC_BYTES] = {'C', 'P', 'C', 'F'};
+/* Distinguish an active EEPROM configuration from the previous shadow copy. */
+static const uint8_t s_eeprom_magic[CONFIG_MAGIC_BYTES] = {'C', 'P', 'E', '2'};
 
 /* private  functions  --------------------------------------------------------------------------*/
 static uint32_t config_crc(const uint8_t *p_data, uint32_t size) {
@@ -72,7 +74,7 @@ static uint32_t config_encode(const checkpoint_config_t *p_config) {
          config_outputs_valid(p_config->led_mode, p_config->volume_level, p_config->features))) {
         return 0U;
     }
-    memcpy(s_config_file, s_config_magic, CONFIG_MAGIC_BYTES);
+    memcpy(s_config_file, s_eeprom_magic, CONFIG_MAGIC_BYTES);
     s_config_file[4U]  = CONFIG_VERSION;
     s_config_file[5U]  = p_config->device_id;
     s_config_file[6U]  = p_config->voice_repeat;
@@ -107,9 +109,12 @@ static uint32_t config_encode(const checkpoint_config_t *p_config) {
     return offset;
 }
 
-static uint8_t config_decode(checkpoint_config_t *p_config, const uint8_t *p_data, uint32_t size) {
+static uint8_t config_decode(checkpoint_config_t *p_config,
+                             const uint8_t       *p_data,
+                             uint32_t             size,
+                             const uint8_t       *p_magic) {
     if ((size < CONFIG_MIN_BYTES) || (size > CONFIG_MAX_BYTES) ||
-        (0 != memcmp(p_data, s_config_magic, CONFIG_MAGIC_BYTES)) ||
+        (0 != memcmp(p_data, p_magic, CONFIG_MAGIC_BYTES)) ||
         (0U == config_settings_valid(p_data[6U], p_data[7U], p_data[8U], p_data[9U]))) {
         return 0U;
     }
@@ -173,14 +178,15 @@ static uint8_t config_decode(checkpoint_config_t *p_config, const uint8_t *p_dat
 }
 
 /* Distinguish a missing or malformed configuration from a storage error. */
-static storage_filesystem_service_ret_t config_load(checkpoint_config_t *p_config,
-                                                    uint8_t             *p_unconfigured) {
-    *p_unconfigured = 0U;
+storage_filesystem_service_ret_t
+checkpoint_config_storage_load_legacy(checkpoint_config_t *p_config) {
+    if (NULL == p_config) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
     storage_filesystem_service_ret_t
         ret = storage_filesystem_service_file_open(CONFIG_PATH,
                                                    STORAGE_FILESYSTEM_SERVICE_OPEN_READ);
     if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
-        *p_unconfigured = (STORAGE_FILESYSTEM_SERVICE_RET_NOT_FOUND == ret);
         return ret;
     }
     uint32_t size = 0U;
@@ -200,79 +206,73 @@ static storage_filesystem_service_ret_t config_load(checkpoint_config_t *p_confi
     if (STORAGE_FILESYSTEM_SERVICE_RET_OK != close_ret) {
         return close_ret;
     }
-    if (0U == config_decode(p_config, s_config_file, size)) {
-        *p_unconfigured = 1U;
+    if (0U == config_decode(p_config, s_config_file, size, s_config_magic)) {
         return STORAGE_FILESYSTEM_SERVICE_RET_CORRUPT;
     }
     return STORAGE_FILESYSTEM_SERVICE_RET_OK;
 }
 
-static storage_filesystem_service_ret_t config_save(const checkpoint_config_t *p_config) {
-    if (NULL == p_config) {
-        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
-    }
+static eeprom_slot_ret_t config_save(const eeprom_slot_store_t *p_store,
+                                     const checkpoint_config_t *p_config) {
     const uint32_t size = config_encode(p_config);
     if (0U == size) {
-        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+        return EEPROM_SLOT_PARAM;
     }
-    storage_filesystem_service_ret_t
-        ret = storage_filesystem_service_file_open(CONFIG_TEMP_PATH,
-                                                   STORAGE_FILESYSTEM_SERVICE_OPEN_WRITE_TRUNCATE);
-    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
-        return ret;
+    eeprom_slot_write_t write = {0};
+    eeprom_slot_ret_t ret = eeprom_slot_begin(p_store, (uint16_t)size, &write);
+    if (EEPROM_SLOT_OK == ret) {
+        ret = eeprom_slot_append(&write, s_config_file, (uint16_t)size);
     }
-    uint32_t written = 0U;
-    ret              = storage_filesystem_service_file_write(s_config_file, size, &written);
-    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) {
-        ret = (size == written) ? storage_filesystem_service_file_sync()
-                                : STORAGE_FILESYSTEM_SERVICE_RET_HW;
-    }
-    const storage_filesystem_service_ret_t close_ret = storage_filesystem_service_file_close();
-    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
-        return ret;
-    }
-    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != close_ret) {
-        return close_ret;
-    }
-    return storage_filesystem_service_file_replace(CONFIG_TEMP_PATH, CONFIG_PATH);
+    return (EEPROM_SLOT_OK == ret) ? eeprom_slot_commit(&write) : ret;
 }
 
 /* exported functions ---------------------------------------------------------------------------*/
-storage_filesystem_service_ret_t checkpoint_config_storage_load(checkpoint_config_t *p_config) {
-    if (NULL == p_config) {
-        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+eeprom_slot_ret_t checkpoint_config_storage_load(const eeprom_slot_store_t *p_store,
+                                                 checkpoint_config_t *p_config,
+                                                 eeprom_slot_record_t *p_record) {
+    if (NULL == p_config || NULL == p_record) {
+        return EEPROM_SLOT_PARAM;
     }
-    uint8_t unconfigured = 0U;
-    return config_load(p_config, &unconfigured);
+    const eeprom_slot_ret_t ret =
+        eeprom_slot_load(p_store, s_config_file, sizeof(s_config_file), p_record);
+    if (EEPROM_SLOT_OK != ret) {
+        return ret;
+    }
+    /* A valid CPCF record in EEPROM was made by the shadow firmware. Always
+     * consult current QSPI for cutover instead of applying that snapshot. */
+    if (p_record->size >= CONFIG_MAGIC_BYTES &&
+        0 == memcmp(s_config_file, s_config_magic, CONFIG_MAGIC_BYTES)) {
+        return EEPROM_SLOT_EMPTY;
+    }
+    return (0U != config_decode(p_config, s_config_file, p_record->size, s_eeprom_magic))
+               ? EEPROM_SLOT_OK
+               : EEPROM_SLOT_CORRUPT;
 }
 
-storage_filesystem_service_ret_t checkpoint_config_storage_save(const checkpoint_config_t *p_config,
-                                                                uint8_t *p_saved) {
-    if ((NULL == p_config) || (NULL == p_saved)) {
-        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+eeprom_slot_ret_t checkpoint_config_storage_save(const eeprom_slot_store_t *p_store,
+                                                 const checkpoint_config_t *p_config,
+                                                 uint8_t *p_saved) {
+    if (NULL == p_config || NULL == p_saved) {
+        return EEPROM_SLOT_PARAM;
     }
     *p_saved = 0U;
     if (0U != s_import_pending) {
-        return STORAGE_FILESYSTEM_SERVICE_RET_OK;
+        return EEPROM_SLOT_OK;
     }
-    /* The reader needs regular access to QSPI until it closes. A LittleFS commit can
-     * take longer than the decoder can wait for its next read. */
-    if (0U != storage_filesystem_service_reader_is_open()) {
-        return STORAGE_FILESYSTEM_SERVICE_RET_BUSY;
-    }
-    const storage_filesystem_service_ret_t ret = config_save(p_config);
-    *p_saved = (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) ? 1U : 0U;
+    const eeprom_slot_ret_t ret = config_save(p_store, p_config);
+    *p_saved = (EEPROM_SLOT_OK == ret) ? 1U : 0U;
     return ret;
 }
 
-storage_filesystem_service_ret_t checkpoint_config_storage_import(const uint8_t *p_data,
-                                                                  uint32_t       size) {
+eeprom_slot_ret_t checkpoint_config_storage_import(const eeprom_slot_store_t *p_store,
+                                                   const uint8_t *p_data,
+                                                   uint32_t size) {
     if (NULL == p_data) {
-        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+        return EEPROM_SLOT_PARAM;
     }
-    uint8_t                                unconfigured = 0U;
-    const storage_filesystem_service_ret_t ret = config_load(&s_import_config, &unconfigured);
-    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret && 0U == unconfigured) {
+    eeprom_slot_record_t record = {0};
+    const eeprom_slot_ret_t ret = checkpoint_config_storage_load(p_store, &s_import_config, &record);
+    if (EEPROM_SLOT_OK != ret && EEPROM_SLOT_EMPTY != ret) {
         return ret;
     }
 
@@ -280,19 +280,19 @@ storage_filesystem_service_ret_t checkpoint_config_storage_import(const uint8_t 
     const uint8_t saved_led_mode = s_import_config.led_mode;
     const uint8_t saved_volume   = s_import_config.volume_level;
     const uint8_t saved_features = s_import_config.features;
-    if (0U == config_decode(&s_import_config, p_data, size)) {
-        return STORAGE_FILESYSTEM_SERVICE_RET_CORRUPT;
+    if (0U == config_decode(&s_import_config, p_data, size, s_config_magic)) {
+        return EEPROM_SLOT_CORRUPT;
     }
-    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) {
+    if (EEPROM_SLOT_OK == ret) {
         s_import_config.device_id = saved_id;
         if (CONFIG_VERSION_V1 == p_data[4U]) {
-            s_import_config.led_mode     = saved_led_mode;
+            s_import_config.led_mode = saved_led_mode;
             s_import_config.volume_level = saved_volume;
-            s_import_config.features     = saved_features;
+            s_import_config.features = saved_features;
         }
     }
-    const storage_filesystem_service_ret_t save_ret = config_save(&s_import_config);
-    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == save_ret) {
+    const eeprom_slot_ret_t save_ret = config_save(p_store, &s_import_config);
+    if (EEPROM_SLOT_OK == save_ret) {
         s_import_pending = 1U;
     }
     return save_ret;

@@ -1,7 +1,7 @@
 /**
  **************************************************************************************************
  *@file               :   checkpoint_config_storage.h
- *@brief              :   Load and save checkpoint configuration through LittleFS.
+ *@brief              :   Persist checkpoint settings in EEPROM and read legacy QSPI settings.
  *@version            :   V1.0
  *@note               :   1 tab == 4 spaces!
  **************************************************************************************************
@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "checkpoint_config.h"
+#include "eeprom_slot_service.h"
 #include "storage_filesystem_service.h"
 
 #ifdef __cplusplus
@@ -29,22 +30,25 @@ extern "C" {
 
 /* typedef --------------------------------------------------------------------------------------*/
 
-/* variables ------------------------------------------------------------------------------------*/
-
 /* function  ------------------------------------------------------------------------------------*/
-/* Caller serializes access and mounts storage before loading or saving. */
-/* On load failure the caller's configuration is unchanged. */
-storage_filesystem_service_ret_t checkpoint_config_storage_load(checkpoint_config_t *p_config);
+/* Caller serializes access. EEPROM load only applies a committed active record. */
+eeprom_slot_ret_t checkpoint_config_storage_load(const eeprom_slot_store_t *p_store,
+                                                 checkpoint_config_t *p_config,
+                                                 eeprom_slot_record_t *p_record);
+
+/* Startup only, before other filesystem users. Leaves p_config unchanged on failure. */
+storage_filesystem_service_ret_t
+checkpoint_config_storage_load_legacy(checkpoint_config_t *p_config);
 
 /* On OK, p_saved is 1 if written; 0 if an imported configuration is awaiting reboot. */
-/* BUSY while the streaming reader is open; retry once it has closed. */
-storage_filesystem_service_ret_t checkpoint_config_storage_save(const checkpoint_config_t *p_config,
-                                                                uint8_t                   *p_saved);
+eeprom_slot_ret_t checkpoint_config_storage_save(const eeprom_slot_store_t *p_store,
+                                                 const checkpoint_config_t *p_config,
+                                                 uint8_t *p_saved);
 
-/* Caller holds the storage lock. Valid saved config retains its ID; absent or
- * malformed config adopts the external ID. Storage I/O errors abort the import. */
-storage_filesystem_service_ret_t checkpoint_config_storage_import(const uint8_t *p_data,
-                                                                  uint32_t       size);
+/* A valid active config retains its ID; a blank EEPROM adopts the external ID. */
+eeprom_slot_ret_t checkpoint_config_storage_import(const eeprom_slot_store_t *p_store,
+                                                   const uint8_t *p_data,
+                                                   uint32_t size);
 
 #ifdef __cplusplus
 }

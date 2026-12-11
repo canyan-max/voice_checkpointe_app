@@ -6,14 +6,22 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-// Keep CPCF V1 in sync with 02_Service/checkpoint_config_storage.c.
+// Keep the portable CPCF format in sync with 02_Service/checkpoint_config_storage.c.
 const MAGIC: &[u8; 4] = b"CPCF";
-const VERSION: u8 = 1;
+const VERSION_V1: u8 = 1;
+const VERSION_V2: u8 = 2;
 const ITEMS: usize = 3;
 const VOICE_MAX: usize = 400;
-const DISPLAY_MAX: usize = 200;
-const MIN_SIZE: usize = 10 + ITEMS * 4 + 4;
-const MAX_SIZE: usize = MIN_SIZE + ITEMS * (VOICE_MAX + DISPLAY_MAX);
+const DISPLAY_MAX_V1: usize = 200;
+const DISPLAY_MAX: usize = 400;
+const HEADER_V1: usize = 10;
+const HEADER_V2: usize = 13;
+const BODY_OVERHEAD: usize = ITEMS * 4 + 4; // Text lengths and trailing CRC32.
+const MIN_SIZE: usize = HEADER_V1 + BODY_OVERHEAD;
+const MAX_SIZE: usize = HEADER_V2 + BODY_OVERHEAD + ITEMS * (VOICE_MAX + DISPLAY_MAX);
+const LED_MODE_DEFAULT: u8 = 1;
+const VOLUME_DEFAULT: u8 = 0;
+const FEATURE_MASK: u8 = 0x07; // Display, speaker, and LED.
 const EMPTY_TEXT: &str = "无播报内容";
 const HELP: &str = "用法：
   checkpoint_config_tool show   checkpoint.cfg
@@ -22,6 +30,7 @@ const HELP: &str = "用法：
   checkpoint_config_tool init   [checkpoint.json]
 
 不指定输出时，decode / encode 在输入文件旁生成对应扩展名的文件。
+show / decode 兼容 CPCF V1 和 V2，encode 生成 V2。
 encode 仅在指定 --force 时覆盖已有输出。";
 
 type ToolResult<T> = Result<T, String>;
@@ -41,17 +50,23 @@ struct Config {
     display_repeat: u8,
     pir_enabled: bool,
     pir_item: u8,
+    led_mode: u8,
+    volume_level: u8,
+    features: u8,
     items: Vec<Item>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            device_id: 1,
+            device_id: 0x02,
             voice_repeat: 1,
             display_repeat: 1,
             pir_enabled: true,
             pir_item: 1,
+            led_mode: LED_MODE_DEFAULT,
+            volume_level: VOLUME_DEFAULT,
+            features: FEATURE_MASK,
             items: Vec::new(),
         }
     }
@@ -65,6 +80,15 @@ impl Config {
         if !(1..=ITEMS as u8).contains(&self.pir_item) {
             return Err("PIR 条目必须在 1～3 之间".into());
         }
+        if self.led_mode > 1 {
+            return Err("灯效必须是 0（慢闪）或 1（快闪）".into());
+        }
+        if self.volume_level > 31 {
+            return Err("音量必须在 0～31 之间".into());
+        }
+        if self.features & !FEATURE_MASK != 0 {
+            return Err("功能开关只能使用 bit 0～2（数值 0～7）".into());
+        }
         if self.items.len() > ITEMS {
             return Err("配置最多包含 3 个条目".into());
         }
@@ -76,12 +100,15 @@ impl Config {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(&[
-            VERSION,
+            VERSION_V2,
             self.device_id,
             self.voice_repeat,
             self.display_repeat,
             u8::from(self.pir_enabled),
             self.pir_item,
+            self.led_mode,
+            self.volume_level,
+            self.features,
         ]);
         let empty = Item::default();
         for i in 0..ITEMS {
@@ -97,9 +124,23 @@ impl Config {
         if !(MIN_SIZE..=MAX_SIZE).contains(&bytes.len()) {
             return Err("配置文件长度不正确".into());
         }
-        if &bytes[..4] != MAGIC || bytes[4] != VERSION {
-            return Err("不是支持的 CPCF V1 配置文件".into());
+        if &bytes[..4] != MAGIC {
+            return Err("不是 CPCF 配置文件".into());
         }
+        let (header_len, display_max, led_mode, volume_level, features) = match bytes[4] {
+            VERSION_V1 => (
+                HEADER_V1,
+                DISPLAY_MAX_V1,
+                LED_MODE_DEFAULT,
+                VOLUME_DEFAULT,
+                FEATURE_MASK,
+            ),
+            VERSION_V2 if bytes.len() >= HEADER_V2 + BODY_OVERHEAD => {
+                (HEADER_V2, DISPLAY_MAX, bytes[10], bytes[11], bytes[12])
+            }
+            VERSION_V2 => return Err("CPCF V2 配置文件长度不正确".into()),
+            _ => return Err("不支持的 CPCF 配置文件版本".into()),
+        };
         let (body, crc) = bytes.split_at(bytes.len() - 4);
         if crc32fast::hash(body).to_le_bytes() != crc {
             return Err("配置文件 CRC32 校验失败".into());
@@ -115,14 +156,17 @@ impl Config {
             display_repeat: body[7],
             pir_enabled,
             pir_item: body[9],
+            led_mode,
+            volume_level,
+            features,
             items: Vec::with_capacity(ITEMS),
         };
         config.validate()?;
-        let mut tail = &body[10..];
+        let mut tail = &body[header_len..];
         for n in 1..=ITEMS {
             config.items.push(Item {
                 voice: read_text(&mut tail, VOICE_MAX, n, "语音")?,
-                display: read_text(&mut tail, DISPLAY_MAX, n, "字幕")?,
+                display: read_text(&mut tail, display_max, n, "字幕")?,
             });
         }
         if !tail.is_empty() {

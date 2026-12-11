@@ -21,6 +21,7 @@
 #include "board_resources.h"
 #include "button.h"
 #include "camera_power_service.h"
+#include "eeprom_self_test_service.h"
 #include "plat_gpio.h"
 #include "plat_log.h"
 #include "plat_sys.h"
@@ -37,8 +38,18 @@
 #define BOARD_POLL_FIRST_KEY            (2U)
 #define BOARD_POLL_VOLUME_STEP          (1U)
 #define BOARD_POLL_I2C_TIMEOUT_MS       (100U)
+#define BOARD_POLL_EEPROM_MIN_PROBES (20U) /* Successful probes fully within write guards. */
+#define BOARD_POLL_EEPROM_DRAIN_MS   (500U)
 
 /* typedef --------------------------------------------------------------------------------------*/
+typedef struct BOARD_POLL_EEPROM_PROBE_T {
+    uint32_t wait_epoch;
+    uint16_t checked;
+    uint16_t during_wait;
+    uint16_t errors;
+    uint8_t active;
+    uint8_t waiting;
+} board_poll_eeprom_probe_t;
 
 /* variables ------------------------------------------------------------------------------------*/
 static const plat_gpio_id_t  s_key_gpio[] = {BOARD_GPIO_KEY2, BOARD_GPIO_KEY3};
@@ -57,9 +68,10 @@ static uint8_t                s_button_ready[BOARD_POLL_KEY_COUNT];
 static uint8_t                s_gpio_error_logged[BOARD_POLL_KEY_COUNT];
 static audio_volume_service_t s_volume_service;
 static StaticSemaphore_t      s_volume_lock_storage;
-static SemaphoreHandle_t      s_volume_lock;
+static SemaphoreHandle_t      p_volume_lock;
 static uint8_t                s_volume_ready;
 static uint8_t                s_volume_level = AUDIO_VOLUME_SERVICE_LEVEL_DEFAULT;
+static board_poll_eeprom_probe_t s_eeprom_probe;
 
 /* private  functions  --------------------------------------------------------------------------*/
 static platform_err_t board_poll_volume_init(void) {
@@ -107,7 +119,7 @@ static void board_poll_volume_announce(uint8_t level) {
 }
 
 static void board_poll_volume_step(uint8_t index) {
-    if ((NULL == s_volume_lock) || (pdTRUE != xSemaphoreTake(s_volume_lock, 0U))) {
+    if ((NULL == p_volume_lock) || (pdTRUE != xSemaphoreTake(p_volume_lock, 0U))) {
         return;
     }
     if (0U == s_volume_ready) {
@@ -116,7 +128,7 @@ static void board_poll_volume_step(uint8_t index) {
                    (unsigned int)(index + BOARD_POLL_FIRST_SW), (int)ret,
                    (unsigned int)s_volume_level);
         if (PLATFORM_ERR_OK != ret) {
-            (void)xSemaphoreGive(s_volume_lock);
+            (void)xSemaphoreGive(p_volume_lock);
             return;
         }
     }
@@ -130,7 +142,7 @@ static void board_poll_volume_step(uint8_t index) {
         s_volume_ready = 0U;
     }
     const uint8_t level = s_volume_level;
-    (void)xSemaphoreGive(s_volume_lock);
+    (void)xSemaphoreGive(p_volume_lock);
     plat_log_i("SW%u audio volume step=%d ret=%d, volume level=%u",
                (unsigned int)(index + BOARD_POLL_FIRST_SW), (int)step, (int)ret,
                (unsigned int)level);
@@ -277,6 +289,55 @@ static void board_poll_analog(uint32_t now_ms, bool camera_ready) {
 //               (unsigned int)sample.input_valid, (unsigned long)s_error_count, (int)s_last_error);
 }
 
+static void board_poll_eeprom_probe(void) {
+    taskENTER_CRITICAL();
+    const uint8_t waiting = s_eeprom_probe.waiting;
+    taskEXIT_CRITICAL();
+    if (0U == waiting || NULL == p_volume_lock || pdTRUE != xSemaphoreTake(p_volume_lock, 0U)) {
+        return;
+    }
+
+    uint32_t wait_epoch = 0U;
+    taskENTER_CRITICAL();
+    if (0U != s_eeprom_probe.active && 0U != s_eeprom_probe.waiting) {
+        wait_epoch = s_eeprom_probe.wait_epoch;
+    }
+    taskEXIT_CRITICAL();
+    if (0U != wait_epoch) {
+        /* The normal service writes then verifies the wiper. Keep the temporary level
+         * out of the live volume cache so the configuration saver cannot observe it. */
+        audio_volume_service_t probe    = s_volume_service;
+        const uint8_t          original = s_volume_level;
+        const uint8_t  alternate = (AUDIO_VOLUME_SERVICE_LEVEL_MAX == original) ? original - 1U
+                                                                                : original + 1U;
+        platform_err_t ret       = audio_volume_service_level_set(&probe, alternate,
+                                                                  BOARD_POLL_I2C_TIMEOUT_MS);
+        if (PLATFORM_ERR_OK == ret) {
+            ret = audio_volume_service_level_set(&probe, original, BOARD_POLL_I2C_TIMEOUT_MS);
+        }
+        if (PLATFORM_ERR_OK != ret) {
+            /* Reapply the current configured value if the test could have left the wiper changed.
+             */
+            const platform_err_t recovery = board_poll_volume_init();
+            if (PLATFORM_ERR_OK != recovery) {
+                plat_log_w("E2P volume recovery failed: ret=%d", (int)recovery);
+            }
+        }
+
+        taskENTER_CRITICAL();
+        if (PLATFORM_ERR_OK == ret) {
+            s_eeprom_probe.checked++;
+            if (0U != s_eeprom_probe.waiting && wait_epoch == s_eeprom_probe.wait_epoch) {
+                s_eeprom_probe.during_wait++;
+            }
+        } else {
+            s_eeprom_probe.errors++;
+        }
+        taskEXIT_CRITICAL();
+    }
+    (void)xSemaphoreGive(p_volume_lock);
+}
+
 static void board_poll_task(void *p_context) {
     (void)p_context;
     const platform_err_t alarm_init_ret = alarm_output_service_init();
@@ -315,18 +376,79 @@ static void board_poll_task(void *p_context) {
             pf_poll_pir(now_ms);
         }
 
+        board_poll_eeprom_probe();
         vTaskDelay(pdMS_TO_TICKS(BOARD_POLL_PERIOD_MS));
     }
 }
 
+static void board_poll_eeprom_wait(uint32_t delay_ms) {
+    taskENTER_CRITICAL();
+    s_eeprom_probe.wait_epoch++;
+    s_eeprom_probe.waiting = 1U;
+    taskEXIT_CRITICAL();
+
+    /* Bus lock was released by the transaction; let the other task use I2C2. */
+    vTaskDelay(pdMS_TO_TICKS(delay_ms) + 1U);
+
+    taskENTER_CRITICAL();
+    s_eeprom_probe.waiting = 0U;
+    taskEXIT_CRITICAL();
+}
+
 /* exported functions ---------------------------------------------------------------------------*/
+void board_poll_app_eeprom_self_test(void) {
+    if (NULL == p_volume_lock || NULL == p_poll_task) {
+        plat_log_w("E2P I2C2 shared test skipped: volume or polling task unavailable");
+        return;
+    }
+    taskENTER_CRITICAL();
+    s_eeprom_probe = (board_poll_eeprom_probe_t){.active = 1U};
+    taskEXIT_CRITICAL();
+
+    plat_log_i("E2P I2C2 shared test started: EEPROM=0x50, volume=0x2C");
+    eeprom_self_test_step_t step        = EEPROM_SELF_TEST_BACKUP;
+    platform_err_t          restore_ret = PLATFORM_ERR_OK;
+    const uint32_t          start_ms    = plat_tick_get_ms();
+    const platform_err_t    ret = eeprom_self_test_service_run(board_poll_eeprom_wait, &step,
+                                                               &restore_ret);
+    taskENTER_CRITICAL();
+    s_eeprom_probe.active = 0U;
+    taskEXIT_CRITICAL();
+
+    /* Drain a volume probe that had just begun before the EEPROM test ended. */
+    if (pdTRUE != xSemaphoreTake(p_volume_lock, pdMS_TO_TICKS(BOARD_POLL_EEPROM_DRAIN_MS))) {
+        plat_log_w("E2P I2C2 shared test FAIL: volume probe drain timeout");
+        return;
+    }
+    const uint16_t checked     = s_eeprom_probe.checked;
+    const uint16_t during_wait = s_eeprom_probe.during_wait;
+    const uint16_t errors      = s_eeprom_probe.errors;
+    (void)xSemaphoreGive(p_volume_lock);
+
+    const unsigned long elapsed_ms  = (unsigned long)(plat_tick_get_ms() - start_ms);
+    const unsigned long stack_words = (unsigned long)uxTaskGetStackHighWaterMark(NULL);
+    if (PLATFORM_ERR_OK == ret && PLATFORM_ERR_OK == restore_ret && 0U == errors &&
+        during_wait >= BOARD_POLL_EEPROM_MIN_PROBES) {
+        plat_log_i(
+            "E2P I2C2 shared PASS: 280 bytes restored, volume checks=%u, during write wait=%u",
+            (unsigned int)checked, (unsigned int)during_wait);
+        plat_log_i("E2P I2C2 shared test: %lu ms, startup stack free=%lu words", elapsed_ms,
+                   stack_words);
+    } else {
+        plat_log_w("E2P I2C2 shared FAIL: step=%u ret=%d restore=%d volume checks=%u errors=%u "
+                   "during write wait=%u",
+                   (unsigned int)step, (int)ret, (int)restore_ret, (unsigned int)checked,
+                   (unsigned int)errors, (unsigned int)during_wait);
+    }
+}
+
 void board_poll_app_prepare(uint8_t volume_level) {
     plat_log_i("Board keys: SW3/SW4 click=volume, "
                "hold SW3=import, hold SW4=OTA (both stop playback)");
     plat_log_i("Board keys: double-click SW3=QSPI MP3 id 1, SW4=id 2");
     s_volume_level           = volume_level;
-    s_volume_lock            = xSemaphoreCreateMutexStatic(&s_volume_lock_storage);
-    const platform_err_t ret = (NULL != s_volume_lock) ? board_poll_volume_init() : PLATFORM_ERR_HW;
+    p_volume_lock            = xSemaphoreCreateMutexStatic(&s_volume_lock_storage);
+    const platform_err_t ret = (NULL != p_volume_lock) ? board_poll_volume_init() : PLATFORM_ERR_HW;
     plat_log_i("Audio volume service init ret=%d, volume level=%u", (int)ret,
                (unsigned int)s_volume_level);
 }
@@ -335,7 +457,7 @@ platform_err_t board_poll_app_volume_set(uint8_t level) {
     if (level > AUDIO_VOLUME_SERVICE_LEVEL_MAX) {
         return PLATFORM_ERR_PARAM;
     }
-    if ((NULL == s_volume_lock) || (pdTRUE != xSemaphoreTake(s_volume_lock, 0U))) {
+    if ((NULL == p_volume_lock) || (pdTRUE != xSemaphoreTake(p_volume_lock, 0U))) {
         return PLATFORM_ERR_BUSY;
     }
     platform_err_t ret = (0U != s_volume_ready) ? PLATFORM_ERR_OK : board_poll_volume_init();
@@ -347,7 +469,7 @@ platform_err_t board_poll_app_volume_set(uint8_t level) {
             s_volume_ready = 0U;
         }
     }
-    (void)xSemaphoreGive(s_volume_lock);
+    (void)xSemaphoreGive(p_volume_lock);
     return ret;
 }
 
@@ -355,11 +477,11 @@ platform_err_t board_poll_app_volume_get(uint8_t *p_level) {
     if (NULL == p_level) {
         return PLATFORM_ERR_PARAM;
     }
-    if ((NULL == s_volume_lock) || (pdTRUE != xSemaphoreTake(s_volume_lock, 0U))) {
+    if ((NULL == p_volume_lock) || (pdTRUE != xSemaphoreTake(p_volume_lock, 0U))) {
         return PLATFORM_ERR_BUSY;
     }
     const platform_err_t ret = audio_volume_service_level_get(&s_volume_service, p_level);
-    (void)xSemaphoreGive(s_volume_lock);
+    (void)xSemaphoreGive(p_volume_lock);
     return ret;
 }
 

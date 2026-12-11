@@ -14,7 +14,8 @@
 #include "checkpoint_runtime.h"
 #include "audio_playback_app.h"
 #include "board_poll_app.h"
-#include "checkpoint_config_storage.h"
+#include "checkpoint_persist_app.h"
+#include "storage_filesystem_service.h"
 #include "plat_log.h"
 #include "plat_sys.h"
 #include "proto_checkpoint.h"
@@ -24,7 +25,6 @@
 /* define   -------------------------------------------------------------------------------------*/
 #define CHECKPOINT_FLASH_TIMEOUT_MS         (100U)
 #define CHECKPOINT_SAVE_QUIET_MS            (250U)
-#define CHECKPOINT_SAVE_RETRY_MS            (1000U)
 #define CHECKPOINT_PIR_MIN_INTERVAL_MS      (2000U)
 
 /* typedef --------------------------------------------------------------------------------------*/
@@ -43,10 +43,8 @@ typedef struct CHECKPOINT_PIR_SNAPSHOT_T {
 /* COMM owns live settings once started; media uses only the storage import API. */
 static checkpoint_config_t  s_checkpoint_config;
 static uint8_t              s_checkpoint_storage_ready;
-static const qspi_access_t *p_config_access;
 static uint8_t              s_checkpoint_save_pending;
 static uint32_t             s_checkpoint_save_since_ms;
-static uint32_t             s_checkpoint_save_wait_ms;
 /* One slot can be published and one borrowed by board polling while COMM fills
  * the third. Only slot selection and publication need a critical section. */
 static checkpoint_pir_snapshot_t        s_pir_slots[3U];
@@ -71,7 +69,6 @@ static platform_err_t checkpoint_config_mark_changed(platform_err_t ret) {
     if ((PLATFORM_ERR_OK == ret) && (0U != s_checkpoint_storage_ready)) {
         s_checkpoint_save_pending  = 1U;
         s_checkpoint_save_since_ms = plat_tick_get_ms();
-        s_checkpoint_save_wait_ms  = CHECKPOINT_SAVE_QUIET_MS;
     }
     return ret;
 }
@@ -149,33 +146,12 @@ static void checkpoint_comm_config_poll(void) {
         return;
     }
     const uint32_t now_ms = plat_tick_get_ms();
-    if ((uint32_t)(now_ms - s_checkpoint_save_since_ms) < s_checkpoint_save_wait_ms) {
+    if ((uint32_t)(now_ms - s_checkpoint_save_since_ms) < CHECKPOINT_SAVE_QUIET_MS) {
         return;
     }
 
-    if (NULL == p_config_access || 0U == p_config_access->pf_lock(0U)) {
-        return;
-    }
-    uint8_t                                saved = 0U;
-    const storage_filesystem_service_ret_t ret   = checkpoint_config_storage_save(p_config, &saved);
-    p_config_access->pf_unlock();
-    if (STORAGE_FILESYSTEM_SERVICE_RET_BUSY == ret) {
-        return; /* Keep the newest settings pending until the reader closes. */
-    }
-    const uint32_t done_ms = plat_tick_get_ms();
-    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) {
+    if (0U != checkpoint_persist_app_submit(p_config)) {
         s_checkpoint_save_pending = 0U;
-        if (0U == saved) {
-            plat_log_w("Checkpoint save deferred: reboot to apply imported configuration");
-            return;
-        }
-        plat_log_i("Checkpoint QSPI saved: id=%02X took=%lu ms stack_free=%lu words",
-                   (unsigned int)p_config->device_id, (unsigned long)(done_ms - now_ms),
-                   (unsigned long)uxTaskGetStackHighWaterMark(NULL));
-    } else {
-        s_checkpoint_save_since_ms = done_ms;
-        s_checkpoint_save_wait_ms  = CHECKPOINT_SAVE_RETRY_MS;
-        plat_log_w("Checkpoint QSPI save failed: ret=%d, retry scheduled", (int)ret);
     }
 }
 
@@ -359,45 +335,23 @@ static void checkpoint_pir_handle_edge(const checkpoint_pir_snapshot_t *p_snapsh
 }
 
 /* exported functions ---------------------------------------------------------------------------*/
-uint8_t checkpoint_runtime_init(const qspi_access_t *p_access) {
-    p_config_access = p_access;
+uint8_t checkpoint_runtime_init(uint8_t eeprom_ready) {
     checkpoint_config_defaults(&s_checkpoint_config, PROTO_CHECKPOINT_DEFAULT_ID);
     uint8_t formatted = 0U;
-    storage_filesystem_service_ret_t
-        ret = storage_filesystem_service_init(CHECKPOINT_FLASH_TIMEOUT_MS, &formatted);
-    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
-        plat_log_w("Checkpoint QSPI mount failed: ret=%d, defaults active", (int)ret);
-        return 0U;
+    const storage_filesystem_service_ret_t ret =
+        storage_filesystem_service_init(CHECKPOINT_FLASH_TIMEOUT_MS, &formatted);
+    const uint8_t qspi_mounted = STORAGE_FILESYSTEM_SERVICE_RET_OK == ret;
+    if (0U == qspi_mounted) {
+        plat_log_w("QSPI filesystem mount failed: ret=%d", (int)ret);
     }
-    s_checkpoint_storage_ready = 1U;
-    ret                        = checkpoint_config_storage_load(&s_checkpoint_config);
-    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) {
-        plat_log_i("Checkpoint QSPI loaded: id=%02X stack_free=%lu words",
-                   (unsigned int)s_checkpoint_config.device_id,
-                   (unsigned long)uxTaskGetStackHighWaterMark(NULL));
-    } else if (STORAGE_FILESYSTEM_SERVICE_RET_NOT_FOUND == ret) {
-        plat_log_i("Checkpoint QSPI no config: defaults active, formatted=%u stack_free=%lu words",
-                   (unsigned int)formatted, (unsigned long)uxTaskGetStackHighWaterMark(NULL));
-    } else {
-        plat_log_w("Checkpoint QSPI load failed: ret=%d, defaults active", (int)ret);
-    }
-    return 1U;
+    s_checkpoint_storage_ready =
+        checkpoint_persist_app_start(&s_checkpoint_config, eeprom_ready, qspi_mounted);
+    return qspi_mounted;
 }
 
 void checkpoint_runtime_apply_startup_settings(void) {
     board_poll_app_prepare(s_checkpoint_config.volume_level);
     audio_playback_app_outputs_set(s_checkpoint_config.features, s_checkpoint_config.led_mode);
-}
-
-/* Called by the media worker with the QSPI mutex held. */
-uint8_t checkpoint_runtime_import(const uint8_t *p_data, uint32_t size) {
-    const storage_filesystem_service_ret_t ret = checkpoint_config_storage_import(p_data, size);
-    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
-        plat_log_w("CONFIG_IMPORT failed: ret=%d, previous configuration kept", (int)ret);
-        return 0U;
-    }
-    plat_log_i("CONFIG_IMPORT saved: reboot to apply");
-    return 1U;
 }
 
 platform_err_t checkpoint_runtime_pir_init(uint32_t (*pf_edge_count)(void)) {

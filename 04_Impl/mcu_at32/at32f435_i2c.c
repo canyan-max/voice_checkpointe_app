@@ -25,6 +25,8 @@ _Static_assert((sizeof(i2c_cfg) / sizeof(i2c_cfg[0])) ==
                    BOARD_I2C_RESOURCE_NUM,
                "I2C resource table size mismatch");
 
+static plat_i2c_lock_t s_bus_locks[BOARD_I2C_RESOURCE_NUM];
+
 static void at32f435_i2c_ctrl2_reset(i2c_type *p_i2c)
 {
     p_i2c->ctrl2_bit.saddr = 0U;
@@ -104,7 +106,7 @@ static platform_err_t at32f435_i2c_validate(plat_i2c_id_t id,
     return PLATFORM_ERR_OK;
 }
 
-platform_err_t plat_i2c_write(plat_i2c_id_t id,
+static platform_err_t at32f435_i2c_write(plat_i2c_id_t id,
                               uint8_t       address_7bit,
                               const uint8_t *p_data,
                               uint16_t      size,
@@ -168,7 +170,7 @@ platform_err_t plat_i2c_write(plat_i2c_id_t id,
     return PLATFORM_ERR_OK;
 }
 
-platform_err_t plat_i2c_read(plat_i2c_id_t id,
+static platform_err_t at32f435_i2c_read(plat_i2c_id_t id,
                              uint8_t       address_7bit,
                              uint8_t      *p_data,
                              uint16_t      size,
@@ -230,4 +232,155 @@ platform_err_t plat_i2c_read(plat_i2c_id_t id,
     }
     at32f435_i2c_finish(p_i2c);
     return PLATFORM_ERR_OK;
+}
+
+static platform_err_t at32f435_i2c_write_read(plat_i2c_id_t  id,
+                                   uint8_t        address_7bit,
+                                   const uint8_t *p_prefix,
+                                   uint16_t       prefix_size,
+                                   uint8_t       *p_data,
+                                   uint16_t       read_size,
+                                   uint32_t       timeout_ms) {
+    platform_err_t ret = at32f435_i2c_validate(id, address_7bit, p_prefix, prefix_size, timeout_ms);
+    if (PLATFORM_ERR_OK == ret) {
+        ret = at32f435_i2c_validate(id, address_7bit, p_data, read_size, timeout_ms);
+    }
+    if (PLATFORM_ERR_OK != ret) {
+        return ret;
+    }
+
+    i2c_type      *p_i2c    = i2c_cfg[id];
+    const uint32_t start_ms = plat_tick_get_ms();
+    const uint16_t address  = (uint16_t)address_7bit << 1U;
+    ret                     = at32f435_i2c_wait(p_i2c, I2C_BUSYF_FLAG, 1U, start_ms, timeout_ms);
+    if (PLATFORM_ERR_OK != ret) {
+        return ret;
+    }
+
+    at32f435_i2c_finish(p_i2c);
+    i2c_transmit_set(p_i2c, address, (uint8_t)prefix_size, I2C_SOFT_STOP_MODE, I2C_GEN_START_WRITE);
+    for (uint16_t index = 0U; index < prefix_size && PLATFORM_ERR_OK == ret; index++) {
+        ret = at32f435_i2c_wait(p_i2c, I2C_TDIS_FLAG, 0U, start_ms, timeout_ms);
+        if (PLATFORM_ERR_OK == ret) {
+            i2c_data_send(p_i2c, p_prefix[index]);
+        }
+    }
+    if (PLATFORM_ERR_OK == ret) {
+        ret = at32f435_i2c_wait(p_i2c, I2C_TDC_FLAG, 0U, start_ms, timeout_ms);
+    }
+    if (PLATFORM_ERR_OK == ret && 0U != (p_i2c->sts & AT32F435_I2C_ERROR_FLAGS)) {
+        ret = PLATFORM_ERR_HW;
+    }
+    if (PLATFORM_ERR_OK != ret) {
+        at32f435_i2c_abort(p_i2c, start_ms, timeout_ms);
+        return ret;
+    }
+
+    i2c_transmit_set(p_i2c, address, (uint8_t)read_size, I2C_AUTO_STOP_MODE, I2C_GEN_START_READ);
+    for (uint16_t index = 0U; index < read_size && PLATFORM_ERR_OK == ret; index++) {
+        ret = at32f435_i2c_wait(p_i2c, I2C_RDBF_FLAG, 0U, start_ms, timeout_ms);
+        if (PLATFORM_ERR_OK == ret) {
+            p_data[index] = i2c_data_receive(p_i2c);
+        }
+    }
+    if (PLATFORM_ERR_OK == ret) {
+        ret = at32f435_i2c_wait(p_i2c, I2C_STOPF_FLAG, 0U, start_ms, timeout_ms);
+    }
+    if (PLATFORM_ERR_OK == ret && 0U != (p_i2c->sts & AT32F435_I2C_ERROR_FLAGS)) {
+        ret = PLATFORM_ERR_HW;
+    }
+    if (PLATFORM_ERR_OK == ret) {
+        at32f435_i2c_finish(p_i2c);
+    } else {
+        at32f435_i2c_abort(p_i2c, start_ms, timeout_ms);
+    }
+    return ret;
+}
+
+platform_err_t plat_i2c_bind_lock(plat_i2c_id_t id, const plat_i2c_lock_t *p_lock) {
+    if (id >= BOARD_I2C_RESOURCE_NUM || NULL == p_lock || NULL == p_lock->pf_take ||
+        NULL == p_lock->pf_give) {
+        return PLATFORM_ERR_PARAM;
+    }
+    if (NULL != s_bus_locks[id].pf_take) {
+        return PLATFORM_ERR_BUSY;
+    }
+    s_bus_locks[id] = *p_lock;
+    return PLATFORM_ERR_OK;
+}
+
+static platform_err_t at32f435_i2c_lock(plat_i2c_id_t id, uint32_t *p_timeout_ms) {
+    const plat_i2c_lock_t *p_lock = &s_bus_locks[id];
+    if (NULL == p_lock->pf_take) {
+        return PLATFORM_ERR_OK;
+    }
+    const uint32_t start_ms = plat_tick_get_ms();
+    if (0U == p_lock->pf_take(p_lock->p_context, *p_timeout_ms)) {
+        return PLATFORM_ERR_TIMEOUT;
+    }
+    const uint32_t elapsed_ms = plat_tick_get_ms() - start_ms;
+    if (elapsed_ms >= *p_timeout_ms) {
+        p_lock->pf_give(p_lock->p_context);
+        return PLATFORM_ERR_TIMEOUT;
+    }
+    *p_timeout_ms -= elapsed_ms;
+    return PLATFORM_ERR_OK;
+}
+
+static void at32f435_i2c_unlock(plat_i2c_id_t id) {
+    const plat_i2c_lock_t *p_lock = &s_bus_locks[id];
+    if (NULL != p_lock->pf_give) {
+        p_lock->pf_give(p_lock->p_context);
+    }
+}
+
+platform_err_t plat_i2c_write(plat_i2c_id_t  id,
+                              uint8_t        address_7bit,
+                              const uint8_t *p_data,
+                              uint16_t       size,
+                              uint32_t       timeout_ms) {
+    platform_err_t ret = at32f435_i2c_validate(id, address_7bit, p_data, size, timeout_ms);
+    if (PLATFORM_ERR_OK == ret) {
+        ret = at32f435_i2c_lock(id, &timeout_ms);
+    }
+    if (PLATFORM_ERR_OK == ret) {
+        ret = at32f435_i2c_write(id, address_7bit, p_data, size, timeout_ms);
+        at32f435_i2c_unlock(id);
+    }
+    return ret;
+}
+
+platform_err_t plat_i2c_read(
+    plat_i2c_id_t id, uint8_t address_7bit, uint8_t *p_data, uint16_t size, uint32_t timeout_ms) {
+    platform_err_t ret = at32f435_i2c_validate(id, address_7bit, p_data, size, timeout_ms);
+    if (PLATFORM_ERR_OK == ret) {
+        ret = at32f435_i2c_lock(id, &timeout_ms);
+    }
+    if (PLATFORM_ERR_OK == ret) {
+        ret = at32f435_i2c_read(id, address_7bit, p_data, size, timeout_ms);
+        at32f435_i2c_unlock(id);
+    }
+    return ret;
+}
+
+platform_err_t plat_i2c_write_read(plat_i2c_id_t  id,
+                                   uint8_t        address_7bit,
+                                   const uint8_t *p_prefix,
+                                   uint16_t       prefix_size,
+                                   uint8_t       *p_data,
+                                   uint16_t       read_size,
+                                   uint32_t       timeout_ms) {
+    platform_err_t ret = at32f435_i2c_validate(id, address_7bit, p_prefix, prefix_size, timeout_ms);
+    if (PLATFORM_ERR_OK == ret) {
+        ret = at32f435_i2c_validate(id, address_7bit, p_data, read_size, timeout_ms);
+    }
+    if (PLATFORM_ERR_OK == ret) {
+        ret = at32f435_i2c_lock(id, &timeout_ms);
+    }
+    if (PLATFORM_ERR_OK == ret) {
+        ret = at32f435_i2c_write_read(id, address_7bit, p_prefix, prefix_size, p_data, read_size,
+                                      timeout_ms);
+        at32f435_i2c_unlock(id);
+    }
+    return ret;
 }
