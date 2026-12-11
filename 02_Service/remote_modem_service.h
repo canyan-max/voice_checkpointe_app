@@ -3,6 +3,7 @@
 #define REMOTE_MODEM_SERVICE_H
 #include <stdint.h>
 #include "plat_error.h"
+#include "proto_modbus.h"
 #define REMOTE_MODEM_ID_SIZE 16U
 #define REMOTE_MODEM_IMEI_SIZE 15U
 #define REMOTE_MODEM_ICCID_SIZE 20U
@@ -54,6 +55,8 @@ typedef struct
     uint8_t                      failed_step;
     uint8_t                      step;
     uint8_t                      connected;
+    uint8_t                      sim_unavailable;
+    uint8_t                      sim_retries_left;
 } remote_modem_status_t;
 /* Caller owns this context and calls every function from the modem owner.
  * Identity is cached in RAM after each query OK; no persistent storage implied.
@@ -70,8 +73,26 @@ typedef struct
     uint8_t               recovery_attempted;
     uint8_t               quiet_target;
     uint8_t               boot_ready;
+    uint8_t               config_takeover;
 } remote_modem_service_t;
+
+/* A separate stream instance for transparent 4G data. Zero used resets it. */
+typedef struct REMOTE_MODEM_RTU_RX_T {
+    uint8_t data[PROTO_MODBUS_READ_REQUEST_SIZE];
+    uint8_t used;
+} remote_modem_rtu_rx_t;
+
+/* Feed one byte. A positive result is the encoded reply size in p_storage. */
+size_t  remote_modem_service_rtu_feed(remote_modem_rtu_rx_t *p_rx,
+                                      uint8_t                byte,
+                                      proto_modbus_read_fn_t pf_read,
+                                      void                  *p_context,
+                                      uint16_t              *p_storage,
+                                      size_t                 storage_words);
 uint8_t remote_modem_service_id_is_valid(const uint8_t *p_id, uint16_t size);
+/* The module can be out of AT mode and still await a valid registration ID. */
+uint8_t remote_modem_service_data_ready(const remote_modem_status_t *p_status);
+uint8_t remote_modem_service_config_ready(const remote_modem_status_t *p_status);
 platform_err_t remote_modem_service_init(remote_modem_service_t *p_service,
                                          uint32_t                now_ms);
 platform_err_t
@@ -79,8 +100,8 @@ remote_modem_service_config_start(remote_modem_service_t *p_service,
                                   const uint8_t          *p_id,
                                   uint16_t                size,
                                   uint32_t                now_ms);
-/* p_size >0 only for normal-mode raw RX; configuration RX is discarded after
- * parsing. Snapshot getters are the App's responsibility for other tasks. */
+/* Raw RX is forwarded only after registration has been verified.
+ * Snapshot getters are the App's responsibility for other tasks. */
 platform_err_t remote_modem_service_poll(remote_modem_service_t *p_service,
                                          uint32_t                now_ms,
                                          uint8_t                *p_data,

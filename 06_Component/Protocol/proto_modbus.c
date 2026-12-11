@@ -20,7 +20,10 @@
 /* variables ------------------------------------------------------------------------------------*/
 
 /* private functions ----------------------------------------------------------------------------*/
-static uint16_t crc16(const uint8_t *p_data, size_t size) {
+uint16_t proto_modbus_crc16(const uint8_t *p_data, size_t size) {
+    if (NULL == p_data) {
+        return 0U;
+    }
     uint16_t crc = 0xFFFFU;
     for (size_t i = 0U; i < size; ++i) {
         crc ^= p_data[i];
@@ -50,7 +53,7 @@ proto_modbus_read_decode(const uint8_t *p_data, size_t size, proto_modbus_reques
         return 0U;
     }
     const uint16_t wire_crc = (uint16_t)(p_data[6U] | ((uint16_t)p_data[7U] << 8U));
-    if (crc16(p_data, 6U) != wire_crc) {
+    if (proto_modbus_crc16(p_data, 6U) != wire_crc) {
         return 0U;
     }
     *p_request = (proto_modbus_request_t){
@@ -75,7 +78,7 @@ size_t proto_modbus_read_encode(const proto_modbus_request_t *p_request,
     p_data[3U]         = (uint8_t)p_request->first_register;
     p_data[4U]         = (uint8_t)(p_request->count >> 8U);
     p_data[5U]         = (uint8_t)p_request->count;
-    const uint16_t crc = crc16(p_data, 6U);
+    const uint16_t crc = proto_modbus_crc16(p_data, 6U);
     p_data[6U]         = (uint8_t)crc;
     p_data[7U]         = (uint8_t)(crc >> 8U);
     return PROTO_MODBUS_READ_REQUEST_SIZE;
@@ -97,7 +100,7 @@ proto_modbus_response_t proto_modbus_read_response(const proto_modbus_request_t 
         return PROTO_MODBUS_RESPONSE_BAD_HEADER;
     }
     const uint16_t wire_crc = (uint16_t)(p_data[size - 2U] | ((uint16_t)p_data[size - 1U] << 8U));
-    if (crc16(p_data, size - 2U) != wire_crc) {
+    if (proto_modbus_crc16(p_data, size - 2U) != wire_crc) {
         return PROTO_MODBUS_RESPONSE_BAD_CRC;
     }
     if ((PROTO_MODBUS_READ_HOLDING | MODBUS_EXCEPTION_FLAG) == p_data[1U] &&
@@ -176,7 +179,7 @@ size_t proto_modbus_read_reply(const proto_modbus_request_t *p_request,
         p_wire[1U] |= MODBUS_EXCEPTION_FLAG;
         p_wire[2U] = exception;
     }
-    const uint16_t crc     = crc16(p_wire, body_size);
+    const uint16_t crc     = proto_modbus_crc16(p_wire, body_size);
     p_wire[body_size]      = (uint8_t)crc;
     p_wire[body_size + 1U] = (uint8_t)(crc >> 8U);
     return body_size + 2U;

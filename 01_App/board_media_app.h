@@ -16,6 +16,7 @@
 #include <stddef.h>
 #include "audio_import_app.h"
 #include "button.h"
+#include "remote_file_app.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,6 +49,7 @@ typedef struct BOARD_MEDIA_IO_T {
     board_media_upgrade_port_t usb_upgrade;
     audio_import_app_media_t   usb_import;
     void (*pf_post_events)(uint32_t events);
+    remote_file_send_t pf_remote_send;
 } board_media_io_t;
 
 /* variables ------------------------------------------------------------------------------------*/

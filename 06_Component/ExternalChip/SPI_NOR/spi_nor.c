@@ -88,8 +88,10 @@ spi_nor_status_read_raw(spi_nor_device_t *p_device, uint8_t *p_status, uint32_t 
     return p_device->io.read(p_device->io.p_context, &command, p_status, 1U, timeout_ms);
 }
 
-static spi_nor_ret_t
-spi_nor_wait_ready(spi_nor_device_t *p_device, uint32_t start_ms, uint32_t timeout_ms) {
+static spi_nor_ret_t spi_nor_wait_ready_with_delay(spi_nor_device_t *p_device,
+                                                   uint32_t          start_ms,
+                                                   uint32_t          timeout_ms,
+                                                   void (*pf_wait_ms)(uint32_t)) {
     spi_nor_ret_t ret;
     uint32_t      remaining_ms;
     uint8_t       status;
@@ -106,8 +108,17 @@ spi_nor_wait_ready(spi_nor_device_t *p_device, uint32_t start_ms, uint32_t timeo
         if (0U == (status & SPI_NOR_STATUS_WIP_MASK)) {
             return SPI_NOR_RET_OK;
         }
-        p_device->io.delay_ms(p_device->io.p_context, SPI_NOR_POLL_DELAY_MS);
+        if (NULL != pf_wait_ms) {
+            pf_wait_ms(SPI_NOR_POLL_DELAY_MS);
+        } else {
+            p_device->io.delay_ms(p_device->io.p_context, SPI_NOR_POLL_DELAY_MS);
+        }
     }
+}
+
+static spi_nor_ret_t
+spi_nor_wait_ready(spi_nor_device_t *p_device, uint32_t start_ms, uint32_t timeout_ms) {
+    return spi_nor_wait_ready_with_delay(p_device, start_ms, timeout_ms, NULL);
 }
 
 static spi_nor_ret_t
@@ -545,6 +556,13 @@ spi_nor_ret_t spi_nor_program(spi_nor_device_t *p_device,
 
 spi_nor_ret_t
 spi_nor_sector_erase(spi_nor_device_t *p_device, uint32_t address, uint32_t timeout_ms) {
+    return spi_nor_sector_erase_with_wait(p_device, address, timeout_ms, NULL);
+}
+
+spi_nor_ret_t spi_nor_sector_erase_with_wait(spi_nor_device_t *p_device,
+                                             uint32_t          address,
+                                             uint32_t          timeout_ms,
+                                             void (*pf_wait_ms)(uint32_t)) {
     spi_nor_command_t command = {SPI_NOR_COMMAND_SECTOR_ERASE, address, SPI_NOR_ADDRESS_SIZE, 0U,
                                  SPI_NOR_TRANSFER_1_1_1};
     spi_nor_ret_t     ret;
@@ -561,7 +579,7 @@ spi_nor_sector_erase(spi_nor_device_t *p_device, uint32_t address, uint32_t time
     }
 
     start_ms = p_device->io.tick_ms(p_device->io.p_context);
-    ret      = spi_nor_wait_ready(p_device, start_ms, timeout_ms);
+    ret      = spi_nor_wait_ready_with_delay(p_device, start_ms, timeout_ms, pf_wait_ms);
     if (SPI_NOR_RET_OK != ret) {
         return ret;
     }
@@ -577,5 +595,5 @@ spi_nor_sector_erase(spi_nor_device_t *p_device, uint32_t address, uint32_t time
     if (SPI_NOR_RET_OK != ret) {
         return ret;
     }
-    return spi_nor_wait_ready(p_device, start_ms, timeout_ms);
+    return spi_nor_wait_ready_with_delay(p_device, start_ms, timeout_ms, pf_wait_ms);
 }

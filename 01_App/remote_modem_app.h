@@ -2,24 +2,17 @@
 #ifndef REMOTE_MODEM_APP_H
 #define REMOTE_MODEM_APP_H
 #include "remote_modem_service.h"
+#include "proto_file_transfer.h"
 #define REMOTE_MODEM_APP_SEND_MAX_SIZE 256U
-/* Runs in the modem task; borrowed bytes, no blocking or driver/Service calls.
- * No receive hook currently means bytes are counted and discarded, not
- * buffered. Future RS485 protocol handlers submit requests through the same App
- * API. */
-typedef void (*remote_modem_receive_t)(void          *p_context,
-                                       const uint8_t *p_data,
-                                       uint16_t       size);
-typedef struct
-{
-    remote_modem_receive_t receive;
+/* The read callback supplies a snapshot. It must not block or poll hardware. */
+typedef struct REMOTE_MODEM_APP_IO_T {
+    proto_modbus_read_fn_t pf_modbus_read;
     void                  *p_context;
-    /* Temporary test: echo only newline-terminated test: lines, max 256 bytes.
-     */
-    uint8_t echo_test_enabled;
+    void (*pf_file_receive)(const proto_file_frame_t *p_frame);
+    uint8_t (*pf_file_active)(void);
 } remote_modem_app_io_t;
-typedef struct
-{
+typedef void (*remote_modem_tx_done_t)(platform_err_t result);
+typedef struct {
     remote_modem_status_t modem;
     uint32_t              received_bytes;
     uint32_t              stack_free_words;
@@ -28,7 +21,7 @@ typedef struct
     uint8_t busy;
 } remote_modem_app_status_t;
 /* Init from the system assembly after logging and LED initialization.
- * NULL io is valid until the business receive protocol is defined. */
+ * NULL io disables remote register queries. */
 platform_err_t remote_modem_app_init(const remote_modem_app_io_t *p_io);
 /* Task-context only, nonblocking. OK means accepted, not configuration
  * complete. ID is copied into a fixed command slot; owner copies it into
@@ -42,6 +35,9 @@ platform_err_t remote_modem_app_config_request(const uint8_t *p_id,
  */
 platform_err_t remote_modem_app_send_request(const uint8_t *p_data,
                                              uint16_t       size);
+/* Optional completion runs in the modem owner task after the UART send returns. */
+platform_err_t remote_modem_app_send_notify(const uint8_t *p_data, uint16_t size,
+                                            remote_modem_tx_done_t pf_done);
 platform_err_t remote_modem_app_status_get(remote_modem_app_status_t *p_status);
 platform_err_t
 remote_modem_app_identity_get(remote_modem_identity_t *p_identity);

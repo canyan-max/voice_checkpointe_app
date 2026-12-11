@@ -788,6 +788,11 @@
               <FilePath>..\..\01_App\board_media_app.h</FilePath>
             </File>
             <File>
+              <FileName>remote_file_app.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\01_App\remote_file_app.c</FilePath>
+            </File>
+            <File>
               <FileName>board_poll_app.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\01_App\board_poll_app.c</FilePath>
@@ -1391,6 +1396,11 @@
               <FileName>proto_modbus.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\06_Component\Protocol\proto_modbus.c</FilePath>
+            </File>
+            <File>
+              <FileName>proto_file_transfer.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\06_Component\Protocol\proto_file_transfer.c</FilePath>
             </File>
           </Files>
         </Group>

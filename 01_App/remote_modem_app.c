@@ -9,10 +9,8 @@
 #include "remote_modem_app.h"
 #define REMOTE_TASK_STACK_WORDS 1024U
 #define REMOTE_TASK_POLL_MS 10U
-#define REMOTE_TASK_REPORT_MS 10000U
 #define REMOTE_RX_CHUNK_SIZE 256U
-#define REMOTE_RX_TRACE_LIMIT 20U
-#define REMOTE_RX_TRACE_BYTES 64U
+#define REMOTE_RTU_RX_TIMEOUT_MS (1000U)
 #define REMOTE_COMMAND_CONFIG 0U
 #define REMOTE_COMMAND_SEND 1U
 typedef struct
@@ -20,11 +18,12 @@ typedef struct
     uint8_t  type;
     uint16_t size;
     uint8_t  data[REMOTE_MODEM_APP_SEND_MAX_SIZE];
+    remote_modem_tx_done_t pf_done;
 } remote_command_t;
 /* One fixed slot rejects competing requests. No accumulated configuration
  * queue. Stack: 4 KiB initial budget for nested parser, framing and logging
- * calls; validate free-word high-water logs under configuration and RX load on
- * board. */
+ * calls; check stack high water via the status snapshot under configuration
+ * and RX load on board. */
 static StaticTask_t              remote_task_control;
 static StackType_t               remote_task_stack[REMOTE_TASK_STACK_WORDS];
 static TaskHandle_t              remote_task_handle;
@@ -41,12 +40,11 @@ static remote_command_t
                       remote_active_command; /* owner-only dequeue/TX storage */
 static uint8_t        s_remote_link_connected = 0xFFU;
 static uint32_t       remote_received_bytes;
-static uint8_t        remote_rx_trace_count;
-static uint8_t        remote_test_line[REMOTE_MODEM_APP_SEND_MAX_SIZE];
-static uint16_t       remote_test_line_size;
-static uint8_t        remote_test_discard;
-static uint32_t       remote_test_last_rx_ms;
-static platform_err_t remote_last_request_error;
+static remote_modem_rtu_rx_t s_remote_rtu_rx;
+static uint16_t              s_remote_rtu_tx[(PROTO_MODBUS_READ_MAX_REPLY + 1U) / 2U];
+static uint32_t              s_remote_rtu_last_rx_ms;
+static platform_err_t        remote_last_request_error;
+static proto_file_rx_t       s_remote_file_rx;
 
 static void remote_publish(uint8_t release_request)
 {
@@ -55,10 +53,7 @@ static void remote_publish(uint8_t release_request)
     snapshot.received_bytes     = remote_received_bytes;
     snapshot.last_request_error = remote_last_request_error;
     snapshot.stack_free_words   = (uint32_t)uxTaskGetStackHighWaterMark(NULL);
-    snapshot.busy               = (uint8_t)((REMOTE_MODEM_STAGE_NORMAL !=
-                                             snapshot.modem.stage) &&
-                                            (REMOTE_MODEM_STAGE_FAULT !=
-                                             snapshot.modem.stage));
+    snapshot.busy               = (0U == remote_modem_service_config_ready(&snapshot.modem));
     taskENTER_CRITICAL();
     if(0U != release_request)
     {
@@ -71,9 +66,8 @@ static void remote_publish(uint8_t release_request)
 }
 static void remote_link_update(void)
 {
-    uint8_t connected = (uint8_t)((REMOTE_MODEM_MODE_NORMAL ==
-                                   remote_service.status.mode) &&
-                                  (0U != remote_service.status.connected));
+    const uint8_t connected = (0U != remote_modem_service_data_ready(&remote_service.status) &&
+                               0U != remote_service.status.connected);
     if (connected != s_remote_link_connected)
     {
         s_remote_link_connected = connected;
@@ -123,67 +117,72 @@ static void remote_command_handle(uint32_t now_ms)
     }
     remote_last_request_error = result;
     remote_publish(1U);
-}
-/* Temporary newline-framed test protocol; never treat UART chunks as frames. */
-static void
-remote_test_receive(const uint8_t *bytes, uint16_t size, uint32_t now)
-{
-    uint16_t index;
-    if((0U != remote_test_line_size || 0U != remote_test_discard) &&
-       ((now - remote_test_last_rx_ms) >= 2000U))
-    {
-        remote_test_line_size = 0U;
-        remote_test_discard   = 0U;
-    }
-    if(0U != size)
-        remote_test_last_rx_ms = now;
-    for(index = 0U; index < size; ++index)
-    {
-        uint8_t byte = bytes[index];
-        if(0U == remote_test_discard)
-        {
-            if(remote_test_line_size < sizeof(remote_test_line))
-            {
-                remote_test_line[remote_test_line_size++] = byte;
-            }
-            else
-            {
-                remote_test_discard = 1U;
-                plat_log_w("4G test line too long; discarded through newline");
-            }
-        }
-        if('\n' == byte)
-        {
-            if((0U == remote_test_discard) && (remote_test_line_size >= 6U) &&
-               (0 == memcmp(remote_test_line, "test:", 5U)))
-            {
-                platform_err_t
-                    ret = remote_modem_service_data_send(&remote_service,
-                                                         remote_test_line,
-                                                         remote_test_line_size,
-                                                         plat_tick_get_ms());
-                remote_last_request_error = ret;
-                if(PLATFORM_ERR_OK == ret)
-                {
-                    plat_log_i("4G test echo TX=%u bytes",
-                               (unsigned int)remote_test_line_size);
-                }
-                else
-                {
-                    plat_log_e("4G test echo failed, ret=%d", (int32_t)ret);
-                }
-                if(REMOTE_MODEM_STAGE_NORMAL != remote_service.status.stage)
-                {
-                    remote_test_line_size = 0U;
-                    remote_test_discard   = 0U;
-                    return;
-                }
-            }
-            remote_test_line_size = 0U;
-            remote_test_discard   = 0U;
-        }
+    if (NULL != remote_active_command.pf_done) {
+        remote_active_command.pf_done(result);
     }
 }
+static uint8_t remote_file_active(void) {
+    return NULL != remote_io.pf_file_active && 0U != remote_io.pf_file_active();
+}
+
+static void remote_data_receive(const uint8_t *p_data, uint16_t size, uint32_t now_ms) {
+    if (0U == remote_modem_service_data_ready(&remote_service.status) ||
+        0U == remote_service.status.connected) {
+        s_remote_rtu_rx.used = 0U;
+        s_remote_file_rx.used = 0U;
+        return;
+    }
+    if (NULL == p_data || 0U == size) {
+        return;
+    }
+    if ((now_ms - s_remote_rtu_last_rx_ms) >= REMOTE_RTU_RX_TIMEOUT_MS ||
+        0U == s_remote_link_connected) {
+        s_remote_rtu_rx.used = 0U;
+        s_remote_file_rx.used = 0U;
+    }
+    s_remote_rtu_last_rx_ms = now_ms;
+
+    const uint8_t file_active = remote_file_active();
+    for (uint16_t i = 0U; i < size; ++i) {
+        if (NULL != remote_io.pf_file_receive) {
+            proto_file_frame_t file_frame = {0};
+            const uint16_t previous = s_remote_file_rx.used;
+            if (0U != proto_file_rx_feed(&s_remote_file_rx, p_data[i], &file_frame)) {
+                remote_io.pf_file_receive(&file_frame);
+                s_remote_rtu_rx.used = 0U;
+                continue;
+            }
+            if (previous >= 4U || s_remote_file_rx.used >= 4U || 0U != file_active) {
+                s_remote_rtu_rx.used = 0U;
+                continue;
+            }
+        }
+        if (NULL == remote_io.pf_modbus_read) {
+            continue;
+        }
+        const size_t reply_size = remote_modem_service_rtu_feed(&s_remote_rtu_rx, p_data[i],
+                                                                remote_io.pf_modbus_read,
+                                                                remote_io.p_context,
+                                                                s_remote_rtu_tx,
+                                                                sizeof(s_remote_rtu_tx) /
+                                                                    sizeof(s_remote_rtu_tx[0U]));
+        if (0U != reply_size) {
+            s_remote_file_rx.used = 0U;
+            const platform_err_t result = remote_modem_service_data_send(&remote_service,
+                                                                         (const uint8_t *)
+                                                                             s_remote_rtu_tx,
+                                                                         (uint16_t)reply_size,
+                                                                         plat_tick_get_ms());
+            remote_last_request_error   = result;
+            if (PLATFORM_ERR_OK != result) {
+                s_remote_rtu_rx.used = 0U;
+                plat_log_w("4G Modbus reply failed, ret=%d", (int32_t)result);
+                return;
+            }
+        }
+    }
+}
+
 static void remote_receive_handle(uint32_t now_ms)
 {
     uint16_t       size   = 0U;
@@ -204,64 +203,37 @@ static void remote_receive_handle(uint32_t now_ms)
         }
     }
     remote_received_bytes += size;
-    if((0U != size) && (remote_rx_trace_count < REMOTE_RX_TRACE_LIMIT))
-    {
-        ++remote_rx_trace_count;
-        plat_log_i("4G normal RX sample %u/%u: size=%u, showing first %u bytes",
-                   (unsigned int)remote_rx_trace_count,
-                   (unsigned int)REMOTE_RX_TRACE_LIMIT, (unsigned int)size,
-                   (unsigned int)((size > REMOTE_RX_TRACE_BYTES)
-                                      ? REMOTE_RX_TRACE_BYTES
-                                      : size));
-        plat_log_hexdump("4G normal RX", 16U, remote_rx_data,
-                         (uint16_t)((size > REMOTE_RX_TRACE_BYTES)
-                                        ? REMOTE_RX_TRACE_BYTES
-                                        : size));
-        if(REMOTE_RX_TRACE_LIMIT == remote_rx_trace_count)
-        {
-            plat_log_i("4G RX samples finished; echo enabled=%u",
-                       (unsigned int)remote_io.echo_test_enabled);
-        }
-    }
-    if((0U != remote_io.echo_test_enabled) &&
-       (REMOTE_MODEM_STAGE_NORMAL == remote_service.status.stage))
-    {
-        remote_test_receive(remote_rx_data, size, plat_tick_get_ms());
-    }
-    else
-    {
-        remote_test_line_size = 0U;
-        remote_test_discard   = 0U;
-    }
 
-    /* Publish mode/busy before a hook can request new work. Configuration bytes
-     * are already filtered by Service and never enter this callback. */
+    remote_data_receive(remote_rx_data, size, now_ms);
     remote_publish(0U);
-    if((0U != size) && (NULL != remote_io.receive) &&
-       (REMOTE_MODEM_STAGE_NORMAL == remote_service.status.stage))
-    {
-        remote_io.receive(remote_io.p_context, remote_rx_data, size);
-    }
 }
-static void
-remote_progress_report(remote_modem_stage_t         *p_stage,
-                       remote_modem_config_result_t *p_config_result,
-                       uint32_t                     *p_last_report_ms,
-                       uint32_t                      now_ms)
-{
+static void remote_progress_report(remote_modem_stage_t         *p_stage,
+                                   remote_modem_config_result_t *p_config_result) {
     if(*p_stage != remote_service.status.stage)
     {
         *p_stage = remote_service.status.stage;
         plat_log_i("4G stage=%u, mode=%u, step=%u", (unsigned int)*p_stage,
                    (unsigned int)remote_service.status.mode,
                    (unsigned int)remote_service.status.step);
+        if (REMOTE_MODEM_STAGE_FAULT == *p_stage && 0U != remote_service.status.sim_unavailable) {
+            const uint8_t retries_left = remote_service.status.sim_retries_left;
+            if (0U != retries_left) {
+                plat_log_w("4G SIM not ready: retry in 60 s, attempts left=%u",
+                           (unsigned int)retries_left);
+            } else {
+                plat_log_w("4G SIM not ready: automatic retries exhausted");
+            }
+        }
         if(REMOTE_MODEM_STAGE_NORMAL == *p_stage)
         {
             const remote_modem_identity_t *identity = &remote_service.status
                                                            .identity;
-            plat_log_i("4G startup read complete; normal communication, "
-                       "identity=0x%02X",
-                       (unsigned int)identity->valid_mask);
+            if (0U == remote_modem_service_data_ready(&remote_service.status)) {
+                plat_log_i("4G startup read complete; awaiting registration via RS485 CFG");
+            } else {
+                plat_log_i("4G startup read complete; data enabled, identity=0x%02X",
+                           (unsigned int)identity->valid_mask);
+            }
             if(0U != (identity->valid_mask & REMOTE_MODEM_IDENTITY_IMEI))
             {
                 plat_log_i("4G RAM IMEI=%s", identity->imei);
@@ -294,18 +266,10 @@ remote_progress_report(remote_modem_stage_t         *p_stage,
                        (int32_t)remote_service.status.last_error);
         }
     }
-    if((now_ms - *p_last_report_ms) >= REMOTE_TASK_REPORT_MS)
-    {
-        *p_last_report_ms = now_ms;
-        plat_log_i("4G task stack free=%lu words, normal RX=%lu bytes",
-                   (unsigned long)uxTaskGetStackHighWaterMark(NULL),
-                   (unsigned long)remote_received_bytes);
-    }
 }
 static void remote_task(void *p_parameter)
 {
     uint32_t                     now_ms          = plat_tick_get_ms();
-    uint32_t                     last_report_ms  = now_ms;
     TickType_t                   last_wake       = xTaskGetTickCount();
     remote_modem_stage_t         previous_stage  = REMOTE_MODEM_STAGE_FAULT;
     remote_modem_config_result_t previous_config = REMOTE_MODEM_CONFIG_NONE;
@@ -320,8 +284,7 @@ static void remote_task(void *p_parameter)
         remote_command_handle(now_ms);
         remote_receive_handle(plat_tick_get_ms());
         remote_link_update();
-        remote_progress_report(&previous_stage, &previous_config,
-                               &last_report_ms, plat_tick_get_ms());
+        remote_progress_report(&previous_stage, &previous_config);
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(REMOTE_TASK_POLL_MS));
     }
 }
@@ -362,10 +325,10 @@ static platform_err_t remote_request_submit(const remote_command_t *p_command)
     {
         result = PLATFORM_ERR_HW;
     }
-    else if((0U != remote_request_reserved) ||
-            ((REMOTE_MODEM_STAGE_NORMAL != remote_snapshot.modem.stage) &&
-             ((REMOTE_COMMAND_CONFIG != p_command->type) ||
-              (REMOTE_MODEM_STAGE_FAULT != remote_snapshot.modem.stage))))
+    else if ((0U != remote_request_reserved) ||
+             ((REMOTE_COMMAND_CONFIG == p_command->type)
+                  ? (0U == remote_modem_service_config_ready(&remote_snapshot.modem))
+                  : (0U == remote_modem_service_data_ready(&remote_snapshot.modem))))
     {
         result = PLATFORM_ERR_BUSY;
     }
@@ -383,10 +346,7 @@ static platform_err_t remote_request_submit(const remote_command_t *p_command)
     {
         taskENTER_CRITICAL();
         remote_request_reserved = 0U;
-        remote_snapshot.busy    = (uint8_t)((REMOTE_MODEM_STAGE_NORMAL !=
-                                             remote_snapshot.modem.stage) &&
-                                            (REMOTE_MODEM_STAGE_FAULT !=
-                                             remote_snapshot.modem.stage));
+        remote_snapshot.busy    = (0U == remote_modem_service_config_ready(&remote_snapshot.modem));
         taskEXIT_CRITICAL();
         return PLATFORM_ERR_BUSY;
     }
@@ -400,6 +360,9 @@ platform_err_t remote_modem_app_config_request(const uint8_t *p_id,
     {
         return PLATFORM_ERR_PARAM;
     }
+    if (0U != remote_file_active()) {
+        return PLATFORM_ERR_BUSY;
+    }
     command.type = REMOTE_COMMAND_CONFIG;
     command.size = size;
     memcpy(command.data, p_id, size);
@@ -408,6 +371,12 @@ platform_err_t remote_modem_app_config_request(const uint8_t *p_id,
 platform_err_t remote_modem_app_send_request(const uint8_t *p_data,
                                              uint16_t       size)
 {
+    return remote_modem_app_send_notify(p_data, size, NULL);
+}
+
+platform_err_t remote_modem_app_send_notify(const uint8_t *p_data, uint16_t size,
+                                            remote_modem_tx_done_t pf_done)
+{
     remote_command_t command = {0};
     if((NULL == p_data) || (0U == size) || (size > sizeof(command.data)))
     {
@@ -415,6 +384,7 @@ platform_err_t remote_modem_app_send_request(const uint8_t *p_data,
     }
     command.type = REMOTE_COMMAND_SEND;
     command.size = size;
+    command.pf_done = pf_done;
     memcpy(command.data, p_data, size);
     return remote_request_submit(&command);
 }

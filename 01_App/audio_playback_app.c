@@ -31,6 +31,7 @@
 
 #define AUDIO_APP_PCM_BLOCK_COUNT             (4U)
 #define AUDIO_APP_START_PREBUFFER_BLOCKS      (AUDIO_APP_PCM_BLOCK_COUNT)
+#define AUDIO_APP_QSPI_ERASE_MIN_READY_MS      (45U) /* Trial: 18 ms measured plus refill margin. */
 #define AUDIO_APP_PLAYER_COMMAND_COUNT        (4U)
 #define AUDIO_APP_VOICE_SLOT_COUNT            (2U)
 #define AUDIO_APP_DECODE_COMMAND_COUNT        (1U)
@@ -69,6 +70,12 @@ typedef enum AUDIO_APP_PLAYER_COMMAND_TYPE_T
     AUDIO_APP_PLAYER_COMMAND_STOP,
     AUDIO_APP_PLAYER_COMMAND_EMERGENCY
 } audio_app_player_command_type_t;
+
+typedef enum AUDIO_APP_MEDIA_OWNER_T {
+    AUDIO_APP_MEDIA_NONE = 0U,
+    AUDIO_APP_MEDIA_LOCAL,
+    AUDIO_APP_MEDIA_REMOTE,
+} audio_app_media_owner_t;
 
 typedef struct AUDIO_APP_PLAYER_COMMAND_T
 {
@@ -144,8 +151,11 @@ static audio_player_service_t  audio_app_player_service;
 static mp3_decoder_service_t   audio_app_decoder_service;
 static volatile mp3_decoder_service_status_t audio_app_decoder_last_status;
 /* Player retains reservation until decoder acknowledges file cleanup. */
-static uint8_t audio_app_decoder_inflight;
-static uint8_t audio_app_decoder_cancelled;
+static uint8_t  audio_app_decoder_inflight;
+static uint8_t  s_qspi_decoder_inflight;
+static uint32_t s_ready_pcm_ms;
+static uint8_t  s_ready_pcm_refilled;
+static uint8_t  audio_app_decoder_cancelled;
 static uint32_t audio_app_decoder_finished_session;
 
 static QueueHandle_t audio_app_free_queue;
@@ -159,11 +169,11 @@ static uint8_t s_output_features = CHECKPOINT_CONFIG_FEATURE_DEFAULT;
 static uint8_t s_output_led_mode = CHECKPOINT_CONFIG_LED_MODE_DEFAULT;
 static uint8_t s_active_features;
 static uint8_t s_active_led_mode;
-static uint8_t           s_media_active;
+static audio_app_media_owner_t s_media_owner;
 static uint8_t           s_media_stop_pending;
-static TaskHandle_t  audio_app_player_task_handle;
-static TaskHandle_t  audio_app_decoder_task_handle;
-static volatile uint8_t audio_app_ignore_output_events;
+static TaskHandle_t            audio_app_player_task_handle;
+static TaskHandle_t            audio_app_decoder_task_handle;
+static volatile uint8_t        audio_app_ignore_output_events;
 /* One active TTS snapshot and room for a replacement. The player owns each
  * queued snapshot until completion or rejection; producers reserve briefly. */
 static audio_app_voice_slot_t  s_voice_slots[AUDIO_APP_VOICE_SLOT_COUNT];
@@ -612,27 +622,58 @@ static void audio_app_block_return(audio_pcm_block_t *p_block)
     }
 }
 
+static uint32_t audio_app_pcm_block_duration_ms(const audio_pcm_block_t *p_block) {
+    return (0U != p_block->sample_rate_hz)
+               ? ((uint32_t)p_block->frame_count * 1000U) / p_block->sample_rate_hz
+               : 0U;
+}
+
+/* Update the duration with the queue operation so the media task sees one snapshot. */
+static BaseType_t audio_app_ready_block_send(audio_pcm_block_t *p_block, uint8_t is_new_pcm) {
+    const uint32_t duration_ms = audio_app_pcm_block_duration_ms(p_block);
+    taskENTER_CRITICAL();
+    /* A block held by the caller came from the same pool and guarantees a free slot. */
+    const BaseType_t result = xQueueSend(audio_app_ready_queue, &p_block, 0U);
+    if (pdPASS == result) {
+        s_ready_pcm_ms += duration_ms;
+        if (0U != is_new_pcm && 0U != duration_ms) {
+            s_ready_pcm_refilled = 1U;
+        }
+    }
+    taskEXIT_CRITICAL();
+    return result;
+}
+
+static audio_pcm_block_t *audio_app_ready_block_take(void) {
+    audio_pcm_block_t *p_block = NULL;
+    taskENTER_CRITICAL();
+    if (pdPASS == xQueueReceive(audio_app_ready_queue, &p_block, 0U)) {
+        s_ready_pcm_ms -= audio_app_pcm_block_duration_ms(p_block);
+    }
+    taskEXIT_CRITICAL();
+    return p_block;
+}
+
 static void audio_app_ready_queue_flush(void)
 {
-    audio_pcm_block_t *p_block;
+    audio_pcm_block_t *p_block = audio_app_ready_block_take();
 
-    while(pdPASS == xQueueReceive(audio_app_ready_queue, &p_block, 0U))
-    {
+    while (NULL != p_block) {
         audio_app_block_return(p_block);
+        p_block = audio_app_ready_block_take();
     }
 }
 
 static audio_pcm_block_t *audio_app_active_block_take(void)
 {
-    audio_pcm_block_t *p_block;
+    audio_pcm_block_t *p_block = audio_app_ready_block_take();
 
-    while(pdPASS == xQueueReceive(audio_app_ready_queue, &p_block, 0U))
-    {
-        if(p_block->session_id == audio_app_player_service.session_id)
-        {
+    while (NULL != p_block) {
+        if (p_block->session_id == audio_app_player_service.session_id) {
             return p_block;
         }
         audio_app_block_return(p_block);
+        p_block = audio_app_ready_block_take();
     }
     return NULL;
 }
@@ -685,7 +726,10 @@ static void audio_app_player_start_if_ready(uint8_t decoder_eof)
     {
         if(0U == decoder_eof)
         {
-            (void)xQueueSend(audio_app_ready_queue, &p_first_block, 0U);
+            if (pdPASS != audio_app_ready_block_send(p_first_block, 0U)) {
+                audio_app_block_return(p_first_block);
+                (void)audio_app_player_stop(1U);
+            }
             return;
         }
         memset(&audio_app_startup_silence_block,
@@ -805,22 +849,20 @@ static void audio_app_mp3_request_handle(
         decode_command.source = p_command->source;
         decode_command.session_id = p_runtime->session_id;
         decode_command.sd_generation = p_command->sd_generation;
-        decode_command.track_id = p_command->track_id;
+        decode_command.track_id      = p_command->track_id;
         taskENTER_CRITICAL();
         audio_app_decoder_cancelled = 0U;
-        audio_app_decoder_inflight = 1U;
+        audio_app_decoder_inflight  = 1U;
+        s_qspi_decoder_inflight     = (0U != decode_command.track_id);
+        s_ready_pcm_refilled        = 0U;
         taskEXIT_CRITICAL();
-        if(pdPASS != xQueueSend(audio_app_decode_command_queue,
-                                &decode_command,
-                                0U))
-        {
+        if (pdPASS != xQueueSend(audio_app_decode_command_queue, &decode_command, 0U)) {
             ret = PLATFORM_ERR_BUSY;
             taskENTER_CRITICAL();
             audio_app_decoder_inflight = 0U;
+            s_qspi_decoder_inflight    = 0U;
             taskEXIT_CRITICAL();
-        }
-        else
-        {
+        } else {
             p_runtime->sd_active = (uint8_t)(
                 &audio_app_fatfs_source_ops == p_command->source.p_ops);
             p_runtime->sd_generation = p_command->sd_generation;
@@ -1022,15 +1064,23 @@ static void audio_app_replacement_cancel(audio_app_player_runtime_t *p_runtime) 
     }
 }
 
-static uint8_t audio_app_media_active(void) {
+static uint8_t audio_app_local_media_active(void) {
     taskENTER_CRITICAL();
-    const uint8_t active = s_media_active;
+    const uint8_t active = (AUDIO_APP_MEDIA_LOCAL == s_media_owner);
     taskEXIT_CRITICAL();
     return active;
 }
 
+/* Caller holds the critical section. Only local media work suspends playback. */
+static uint8_t audio_app_media_allows_play(audio_playback_origin_t origin) {
+    return AUDIO_APP_MEDIA_LOCAL != s_media_owner || AUDIO_PLAYBACK_ORIGIN_MEDIA == origin;
+}
+
 static void audio_app_media_stop_process(audio_app_player_runtime_t *p_runtime) {
-    if (0U == audio_app_media_active()) {
+    taskENTER_CRITICAL();
+    const uint8_t stop_pending = s_media_stop_pending;
+    taskEXIT_CRITICAL();
+    if (0U == stop_pending) {
         return;
     }
     audio_app_replacement_cancel(p_runtime);
@@ -1078,8 +1128,11 @@ static void audio_app_play_handle(const audio_app_player_command_t *p_command,
                                   audio_app_player_runtime_t       *p_runtime) {
     const audio_player_service_state_t state = audio_player_service_state_get(
         &audio_app_player_service);
-    if ((AUDIO_PLAYBACK_ORIGIN_MEDIA != p_command->origin && 0U != audio_app_media_active()) ||
-        0U != p_runtime->emergency_active || AUDIO_PLAYER_SERVICE_STATE_EMERGENCY == state ||
+    taskENTER_CRITICAL();
+    const uint8_t allowed = audio_app_media_allows_play(p_command->origin);
+    taskEXIT_CRITICAL();
+    if (0U == allowed || 0U != p_runtime->emergency_active ||
+        AUDIO_PLAYER_SERVICE_STATE_EMERGENCY == state ||
         AUDIO_PLAYER_SERVICE_STATE_ERROR == state) {
         audio_app_play_reject(p_command, PLATFORM_ERR_BUSY);
         return;
@@ -1148,7 +1201,7 @@ static void audio_app_player_commands_process(
                 break;
 
             case AUDIO_APP_PLAYER_COMMAND_STOP:
-                if (0U == p_runtime->emergency_active && 0U == audio_app_media_active()) {
+                if (0U == p_runtime->emergency_active && 0U == audio_app_local_media_active()) {
                     audio_app_replacement_cancel(p_runtime);
                     (void)audio_app_stop_handle(p_runtime);
                 }
@@ -1325,9 +1378,9 @@ static void audio_app_decoder_completion_process(uint32_t notify_bits,
     taskENTER_CRITICAL();
     finished_session = audio_app_decoder_finished_session;
     cancelled = audio_app_decoder_cancelled;
-    if(finished_session == p_runtime->session_id)
-    {
-        audio_app_decoder_inflight = 0U;
+    if (finished_session == p_runtime->session_id) {
+        audio_app_decoder_inflight  = 0U;
+        s_qspi_decoder_inflight     = 0U;
         audio_app_decoder_cancelled = 0U;
     }
     taskEXIT_CRITICAL();
@@ -1525,7 +1578,12 @@ static void audio_app_decoder_task(void *p_parameter)
             }
             if(MP3_DECODER_SERVICE_STATUS_PCM_READY == status)
             {
-                (void)xQueueSend(audio_app_ready_queue, &p_block, portMAX_DELAY);
+                if (pdPASS != audio_app_ready_block_send(p_block, 1U)) {
+                    audio_app_block_return(p_block);
+                    status = MP3_DECODER_SERVICE_STATUS_IO;
+                    completion_bits |= AUDIO_APP_PLAYER_NOTIFY_DECODE_ERROR;
+                    break;
+                }
                 (void)xTaskNotify(audio_app_player_task_handle,
                                   AUDIO_APP_PLAYER_NOTIFY_PCM_READY, eSetBits);
                 status = MP3_DECODER_SERVICE_STATUS_OK;
@@ -1646,7 +1704,7 @@ static platform_err_t audio_app_mp3_enqueue(const audio_app_player_command_t *p_
         NULL == audio_app_player_task_handle) {
         return PLATFORM_ERR_PARAM;
     }
-    if (0U != audio_app_media_active() ||
+    if (0U != audio_app_local_media_active() ||
         pdPASS != xQueueSend(audio_app_player_command_queue, p_command, 0U)) {
         return PLATFORM_ERR_BUSY;
     }
@@ -1739,7 +1797,7 @@ platform_err_t audio_playback_app_voice_request(
     taskENTER_CRITICAL();
     const uint8_t media_prompt = (AUDIO_PLAYBACK_ORIGIN_MEDIA == p_request->origin);
     const uint8_t prompt = (AUDIO_PLAYBACK_ORIGIN_LOCAL == p_request->origin || 0U != media_prompt);
-    if ((0U == s_media_active || 0U != media_prompt) &&
+    if (0U != audio_app_media_allows_play(p_request->origin) &&
         (0U == prompt || (0U == s_voice_slots[0U].reserved && 0U == s_voice_slots[1U].reserved))) {
         for (uint8_t index = 0U; index < AUDIO_APP_VOICE_SLOT_COUNT; ++index) {
             if (0U == s_voice_slots[index].reserved) {
@@ -1802,7 +1860,7 @@ platform_err_t audio_playback_app_stop(void) {
     {
         return PLATFORM_ERR_HW;
     }
-    if (0U != audio_app_media_active()) {
+    if (0U != audio_app_local_media_active()) {
         return PLATFORM_ERR_BUSY;
     }
     memset(&command, 0, sizeof(command));
@@ -1817,20 +1875,25 @@ platform_err_t audio_playback_app_stop(void) {
     return PLATFORM_ERR_OK;
 }
 
-void audio_playback_app_media_begin(void) {
+uint8_t audio_playback_app_media_begin(void) {
     taskENTER_CRITICAL();
-    s_media_active       = 1U;
+    if (AUDIO_APP_MEDIA_REMOTE == s_media_owner) {
+        taskEXIT_CRITICAL();
+        return 0U;
+    }
+    s_media_owner        = AUDIO_APP_MEDIA_LOCAL;
     s_media_stop_pending = (NULL != audio_app_player_task_handle);
     taskEXIT_CRITICAL();
     /* A separate notification can interrupt playback even if its command queue is full. */
     if (NULL != audio_app_player_task_handle) {
         (void)xTaskNotify(audio_app_player_task_handle, AUDIO_APP_PLAYER_NOTIFY_MEDIA, eSetBits);
     }
+    return 1U;
 }
 
 uint8_t audio_playback_app_media_ready(void) {
     taskENTER_CRITICAL();
-    const uint8_t ready = (0U != s_media_active && 0U == s_media_stop_pending &&
+    const uint8_t ready = (AUDIO_APP_MEDIA_LOCAL == s_media_owner && 0U == s_media_stop_pending &&
                            0U == audio_app_decoder_inflight);
     taskEXIT_CRITICAL();
     return ready;
@@ -1838,8 +1901,43 @@ uint8_t audio_playback_app_media_ready(void) {
 
 void audio_playback_app_media_end(void) {
     taskENTER_CRITICAL();
-    s_media_active       = 0U;
-    s_media_stop_pending = 0U;
+    if (AUDIO_APP_MEDIA_LOCAL == s_media_owner) {
+        s_media_owner        = AUDIO_APP_MEDIA_NONE;
+        s_media_stop_pending = 0U;
+    }
+    taskEXIT_CRITICAL();
+}
+
+uint8_t audio_playback_app_remote_media_try_begin(void) {
+    taskENTER_CRITICAL();
+    const uint8_t ready = (AUDIO_APP_MEDIA_NONE == s_media_owner);
+    if (0U != ready) {
+        s_media_owner = AUDIO_APP_MEDIA_REMOTE;
+    }
+    taskEXIT_CRITICAL();
+    return ready;
+}
+
+uint8_t audio_playback_app_qspi_erase_allowed(void) {
+    uint8_t allowed = 0U;
+    taskENTER_CRITICAL();
+    if (0U == s_qspi_decoder_inflight) {
+        allowed = 1U;
+    } else if (0U == audio_app_decoder_cancelled && 0U != s_ready_pcm_refilled &&
+               AUDIO_APP_QSPI_ERASE_MIN_READY_MS <= s_ready_pcm_ms) {
+        /* Only count queued PCM; the DMA halves add headroom but are not part of the grant. */
+        s_ready_pcm_refilled = 0U;
+        allowed              = 1U;
+    }
+    taskEXIT_CRITICAL();
+    return allowed;
+}
+
+void audio_playback_app_remote_media_end(void) {
+    taskENTER_CRITICAL();
+    if (AUDIO_APP_MEDIA_REMOTE == s_media_owner) {
+        s_media_owner = AUDIO_APP_MEDIA_NONE;
+    }
     taskEXIT_CRITICAL();
 }
 

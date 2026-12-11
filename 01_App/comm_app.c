@@ -79,8 +79,8 @@ static const char *const s_master_result_names[] = {
     [COMM_MASTER_RESULT_EXCEPTION]   = "slave exception",
 };
 
-/* private functions --------------------------------------------------------*/
-static proto_modbus_read_result_t comm_energy_read(
+/* Read-only access shared by the physical slave port and the 4G responder. */
+proto_modbus_read_result_t comm_app_energy_read(
     void *p_context, uint8_t unit, uint16_t first_register, uint16_t count, uint16_t *p_values) {
     /* Protect the sample read. Reply encoding and sending happen after this callback. */
     taskENTER_CRITICAL();
@@ -91,6 +91,7 @@ static proto_modbus_read_result_t comm_energy_read(
     return result;
 }
 
+/* private functions --------------------------------------------------------*/
 static platform_err_t
 comm_send_reply(comm_protocol_reply_kind_t kind, const uint8_t *p_data, uint16_t size) {
     uint32_t timeout_ms = COMM_TX_TIMEOUT_MS;
@@ -325,7 +326,7 @@ platform_err_t comm_app_init(const comm_app_io_t           *p_io,
     }
 
     comm_protocol_actions_t actions = *p_actions;
-    actions.pf_modbus_read          = comm_energy_read;
+    actions.pf_modbus_read          = comm_app_energy_read;
     platform_err_t ret = comm_protocol_service_init(&s_protocol, &actions, comm_send_reply,
                                                     initial_device_id, s_comm_storage,
                                                     sizeof(s_comm_storage) /

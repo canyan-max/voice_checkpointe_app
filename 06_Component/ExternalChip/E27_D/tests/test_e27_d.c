@@ -199,6 +199,16 @@ static void failure_and_recovery(void)
     init(&f);
     enter(&f);
     assert(E27_D_RET_OK == start(&f, E27_D_CMD_CPIN, 1U));
+    feed(&f, "+CME ER");
+    feed(&f, "ROR\r\n");
+    assert(E27_D_RET_SIM_NOT_READY == f.last_result);
+    assert(E27_D_MODE_COMMAND == f.device.mode);
+    assert(E27_D_RET_OK == start(&f, E27_D_CMD_IMEI, 2U));
+    feed(&f, "+CME ERROR\r\n");
+    assert(E27_D_RET_REJECTED == f.last_result);
+    assert(E27_D_MODE_UNKNOWN == f.device.mode);
+    enter(&f);
+    assert(E27_D_RET_OK == start(&f, E27_D_CMD_CPIN, 1U));
     feed(&f, "+CME ERROR (no SIM)\r\n");
     assert(E27_D_RET_REJECTED == f.last_result);
     assert(E27_D_MODE_UNKNOWN == f.device.mode);

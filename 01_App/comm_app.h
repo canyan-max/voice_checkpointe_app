@@ -48,6 +48,9 @@ platform_err_t comm_app_init(const comm_app_io_t           *p_io,
 /* Publish one complete sample from task context after a successful acquisition. */
 void comm_app_pv_publish(const energy_pv_sample_t *p_sample);
 void comm_app_bms_publish(const energy_bms_sample_t *p_sample);
+/* Read one consistent snapshot without accessing either RS485 transport. */
+proto_modbus_read_result_t comm_app_energy_read(
+    void *p_context, uint8_t unit, uint16_t first_register, uint16_t count, uint16_t *p_values);
 
 /* Bind the optional second transport before starting the existing COMM task. */
 platform_err_t comm_app_master_init(const comm_app_io_t *p_io);

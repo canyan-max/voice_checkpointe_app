@@ -16,45 +16,35 @@
 #define AUDIO_PLAYER_VOICE_ROUND_TIMEOUT_MS         (180000U)
 #define AUDIO_PLAYER_VOICE_HANDOFF_START_TIMEOUT_MS  (2000U)
 
-static platform_err_t audio_player_service_half_write(
-    audio_player_service_t  *p_service,
-    uint32_t                 half_index,
-    const audio_pcm_block_t *p_block,
-    uint8_t                  count_underrun)
-{
-    uint16_t *p_dest;
-    uint32_t  copy_size;
-
-    if((half_index > 1U) || (NULL == p_service))
-    {
+static platform_err_t audio_player_service_half_write(audio_player_service_t  *p_service,
+                                                      uint32_t                 half_index,
+                                                      const audio_pcm_block_t *p_block,
+                                                      uint8_t                  count_underrun) {
+    if (half_index > 1U || NULL == p_service || 0U == p_service->dma_half_frames ||
+        p_service->dma_half_frames > AUDIO_PLAYER_DMA_HALF_FRAMES) {
         return PLATFORM_ERR_PARAM;
     }
 
-    p_dest = &p_service->dma_samples[half_index *
-                                     AUDIO_PLAYER_DMA_HALF_SAMPLES];
-    memset(p_dest, 0, AUDIO_PLAYER_DMA_HALF_SAMPLES * sizeof(uint16_t));
+    const uint32_t half_samples = p_service->dma_half_frames * AUDIO_PCM_CHANNEL_COUNT;
+    uint16_t      *p_dest       = &p_service->dma_samples[half_index * half_samples];
+    memset(p_dest, 0, half_samples * sizeof(*p_dest));
     p_service->half_has_audio[half_index] = 0U;
 
-    if(NULL == p_block)
-    {
-        if(0U != count_underrun)
-        {
+    if (NULL == p_block) {
+        if (0U != count_underrun) {
             p_service->underrun_count++;
         }
         return PLATFORM_ERR_OK;
     }
-    if((p_block->session_id != p_service->session_id) ||
-       (p_block->sample_rate_hz != p_service->sample_rate_hz) ||
-       (p_block->frame_count > AUDIO_PLAYER_DMA_HALF_FRAMES))
-    {
+    if ((p_block->session_id != p_service->session_id) ||
+        (p_block->sample_rate_hz != p_service->sample_rate_hz) ||
+        (p_block->frame_count > p_service->dma_half_frames)) {
         return PLATFORM_ERR_PARAM;
     }
 
-    copy_size = (uint32_t)p_block->frame_count *
-                AUDIO_PCM_CHANNEL_COUNT * sizeof(int16_t);
+    const uint32_t copy_size = p_block->frame_count * AUDIO_PCM_CHANNEL_COUNT * sizeof(int16_t);
     memcpy(p_dest, p_block->samples, copy_size);
-    p_service->half_has_audio[half_index] =
-        (0U != p_block->frame_count) ? 1U : 0U;
+    p_service->half_has_audio[half_index] = (0U != p_block->frame_count) ? 1U : 0U;
     return PLATFORM_ERR_OK;
 }
 
@@ -96,9 +86,10 @@ platform_err_t audio_player_service_prepare(
         return PLATFORM_ERR_BUSY;
     }
 
-    p_service->session_id      = session_id;
-    p_service->sample_rate_hz  = 0U;
-    p_service->underrun_count  = 0U;
+    p_service->session_id        = session_id;
+    p_service->sample_rate_hz    = 0U;
+    p_service->underrun_count    = 0U;
+    p_service->dma_half_frames   = 0U;
     p_service->half_has_audio[0] = 0U;
     p_service->half_has_audio[1] = 0U;
     memset(p_service->dma_samples, 0, sizeof(p_service->dma_samples));
@@ -130,24 +121,27 @@ platform_err_t audio_player_service_start(
         return PLATFORM_ERR_PARAM;
     }
 
-    p_service->sample_rate_hz = p_first_block->sample_rate_hz;
-    ret = audio_player_service_half_write(p_service,
-                                          0U,
-                                          p_first_block,
-                                          0U);
-    if(PLATFORM_ERR_OK == ret)
-    {
-        ret = audio_player_service_half_write(p_service,
-                                              1U,
-                                              p_second_block,
-                                              0U);
+    /* Each half carries one decoded block. MPEG-2 Layer III yields 576 frames,
+     * while MPEG-1 yields 1152. Two empty blocks are used for DAC warmup. */
+    uint16_t half_frames = p_first_block->frame_count;
+    if (0U == half_frames) {
+        half_frames = p_second_block->frame_count;
     }
-    if(PLATFORM_ERR_OK == ret)
-    {
-        ret = bsp_audio_output_stream_start(
-            p_service->sample_rate_hz,
-            p_service->dma_samples,
-            (uint16_t)AUDIO_PLAYER_DMA_SAMPLE_COUNT);
+    if (0U == half_frames) {
+        half_frames = AUDIO_PLAYER_DMA_HALF_FRAMES;
+    }
+    if (half_frames > AUDIO_PLAYER_DMA_HALF_FRAMES || p_second_block->frame_count > half_frames) {
+        return PLATFORM_ERR_PARAM;
+    }
+    p_service->dma_half_frames = half_frames;
+    p_service->sample_rate_hz  = p_first_block->sample_rate_hz;
+    ret                        = audio_player_service_half_write(p_service, 0U, p_first_block, 0U);
+    if (PLATFORM_ERR_OK == ret) {
+        ret = audio_player_service_half_write(p_service, 1U, p_second_block, 0U);
+    }
+    if (PLATFORM_ERR_OK == ret) {
+        ret = bsp_audio_output_stream_start(p_service->sample_rate_hz, p_service->dma_samples,
+                                            (uint16_t)(2U * half_frames * AUDIO_PCM_CHANNEL_COUNT));
     }
     if(PLATFORM_ERR_OK == ret)
     {

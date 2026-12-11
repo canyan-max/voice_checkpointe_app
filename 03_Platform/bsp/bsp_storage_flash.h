@@ -63,6 +63,11 @@ platform_err_t bsp_storage_flash_program(uint32_t address,
 platform_err_t bsp_storage_flash_sector_erase(uint32_t address,
                                               uint32_t timeout_ms);
 
+/* The optional callback runs between busy polls with Flash ownership retained. */
+platform_err_t bsp_storage_flash_sector_erase_with_wait(uint32_t address,
+                                                        uint32_t timeout_ms,
+                                                        void (*pf_wait_ms)(uint32_t));
+
 #ifdef __cplusplus
 }
 #endif

@@ -78,7 +78,7 @@ typedef struct BOARD_MEDIA_MENU_T {
 static board_media_menu_t s_menu;
 /* The key task and player completion callback share this flag. */
 static board_media_reboot_t s_reboot;
-/* One task owns USB Host, both upgrade ports and media import until reset.
+/* One task owns USB Host, firmware upgrades and media import until reset.
  * Keep the existing worker stack budget. */
 static StackType_t                s_task_stack[BOARD_MEDIA_STACK_WORDS];
 static StaticTask_t               s_task_tcb;
@@ -88,6 +88,8 @@ static qspi_access_t              s_import_lock;
 static audio_import_save_config_t pf_save_config;
 
 /* private  functions  --------------------------------------------------------------------------*/
+static board_media_reboot_t board_media_reboot_get(void);
+
 static uint8_t board_media_upgrade_active(void) {
     return (0U != s_io.usb_upgrade.pf_is_active() || 0U != s_io.tf_upgrade.pf_is_active());
 }
@@ -109,6 +111,12 @@ static uint32_t board_media_import_result_events(void) {
 }
 
 static uint32_t board_media_dispatch(uint32_t request) {
+    if (0U != remote_file_app_is_active()) {
+        return (BOARD_MEDIA_REQUEST_AUDIO_IMPORT_TF == request ||
+                BOARD_MEDIA_REQUEST_AUDIO_IMPORT_USB == request)
+                   ? BOARD_MEDIA_EVENT_IMPORT_FAILED
+                   : BOARD_MEDIA_EVENT_START_FAILED;
+    }
     switch (request) {
         case BOARD_MEDIA_REQUEST_AUDIO_IMPORT_TF:
         case BOARD_MEDIA_REQUEST_AUDIO_IMPORT_USB: {
@@ -167,10 +175,14 @@ static void board_media_task(void *p_context) {
         if (0U != was_active && 0U == active) {
             s_io.pf_post_events(BOARD_MEDIA_EVENT_RUN_FAILED);
         }
+        remote_file_app_poll(0U != active || 0U != import_active ||
+                                 BOARD_MEDIA_REBOOT_IDLE != board_media_reboot_get(),
+                             NULL != pf_save_config);
 
         uint32_t         request    = 0U;
         const TickType_t wait_ticks = pdMS_TO_TICKS(
-            (0U != active || 0U != import_active) ? BOARD_MEDIA_ACTIVE_MS : BOARD_MEDIA_IDLE_MS);
+            (0U != active || 0U != import_active || 0U != remote_file_app_is_active())
+                ? BOARD_MEDIA_ACTIVE_MS : BOARD_MEDIA_IDLE_MS);
         if (pdTRUE == xTaskNotifyWait(0U, UINT32_MAX, &request, wait_ticks)) {
             s_io.pf_post_events(board_media_dispatch(request));
         }
@@ -520,6 +532,9 @@ uint8_t board_media_app_start(const board_media_io_t    *p_io,
     if (NULL != p_import_lock) {
         s_import_lock = *p_import_lock;
     }
+    if (NULL != s_io.pf_remote_send && 0U == remote_file_app_init(s_io.pf_remote_send)) {
+        plat_log_e("REMOTE_FILE queue unavailable");
+    }
     pf_save_config = (NULL != p_import_lock) ? pf_config_save : NULL;
     p_media_task = xTaskCreateStatic(board_media_task, "firmware_upgrade", BOARD_MEDIA_STACK_WORDS,
                                      NULL, tskIDLE_PRIORITY, s_task_stack, &s_task_tcb);
@@ -583,6 +598,10 @@ uint8_t board_media_app_handle_key(uint8_t button_index, button_event_t event, u
         if (BUTTON_EVENT_LONG_PRESS != event) {
             return 0U;
         }
+        if (0U == audio_playback_app_media_begin()) {
+            plat_log_i("Local media selection busy: remote transfer active");
+            return 1U;
+        }
         p_menu->state         = BOARD_MEDIA_MENU_WAIT_RELEASE;
         p_menu->select_import = (0U == sw4);
         p_menu->since_ms      = now_ms;
@@ -593,7 +612,6 @@ uint8_t board_media_app_handle_key(uint8_t button_index, button_event_t event, u
         p_menu->audio_reserved = 1U;
         plat_log_i("%s %s: requesting playback stop",
                    board_media_operation_name(p_menu->select_import), (0U != sw4) ? "SW4" : "SW3");
-        audio_playback_app_media_begin();
         return 1U;
     }
 

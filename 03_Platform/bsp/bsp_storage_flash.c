@@ -262,3 +262,10 @@ platform_err_t bsp_storage_flash_sector_erase(uint32_t address,
                                address,
                                timeout_ms));
 }
+
+platform_err_t bsp_storage_flash_sector_erase_with_wait(uint32_t address,
+                                                        uint32_t timeout_ms,
+                                                        void (*pf_wait_ms)(uint32_t)) {
+    return bsp_storage_flash_ret_to_platform(
+        spi_nor_sector_erase_with_wait(&storage_flash_device, address, timeout_ms, pf_wait_ms));
+}

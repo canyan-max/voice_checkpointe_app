@@ -55,6 +55,7 @@ typedef struct
 #define BSP_REMOTE_MODEM_EVENT_COMMAND_DONE (1U << 1)
 #define BSP_REMOTE_MODEM_EVENT_LINK         (1U << 2)
 #define BSP_REMOTE_MODEM_EVENT_UNREGISTERED (1U << 3)
+#define BSP_REMOTE_MODEM_EVENT_SIM_NOT_READY (1U << 4)
 typedef struct
 {
     uint8_t                     events;

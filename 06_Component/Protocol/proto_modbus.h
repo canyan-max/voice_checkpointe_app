@@ -54,6 +54,9 @@ typedef proto_modbus_read_result_t (*proto_modbus_read_fn_t)(
 /* variables ------------------------------------------------------------------------------------*/
 
 /* function -------------------------------------------------------------------------------------*/
+/* CRC-16/MODBUS, returned as a value; wire order is low byte first. */
+uint16_t proto_modbus_crc16(const uint8_t *p_data, size_t size);
+
 /* Decodes a complete, CRC-checked 0x03 request. Quantity errors are handled in the reply. */
 uint8_t
 proto_modbus_read_decode(const uint8_t *p_data, size_t size, proto_modbus_request_t *p_request);

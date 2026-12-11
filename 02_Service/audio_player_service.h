@@ -51,9 +51,10 @@ typedef struct AUDIO_PLAYER_VOICE_SESSION_T {
 typedef struct AUDIO_PLAYER_SERVICE_T {
     audio_player_service_state_t state;
     uint32_t session_id;
-    uint32_t sample_rate_hz;
-    uint32_t underrun_count;
-    uint8_t  half_has_audio[2];
+    uint32_t                     sample_rate_hz;
+    uint32_t                     underrun_count;
+    uint16_t                     dma_half_frames;
+    uint8_t                      half_has_audio[2];
     uint8_t voice_ready;
     uint8_t voice_probe_sent;
     uint8_t voice_handoff_pending;

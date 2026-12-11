@@ -48,8 +48,9 @@ uint32_t firmware_staging_sector_size(void) {
     return BSP_STORAGE_FLASH_SECTOR_SIZE_BYTES;
 }
 
-platform_err_t firmware_staging_erase_metadata(uint32_t timeout_ms) {
-    return bsp_storage_flash_sector_erase(BOARD_STORAGE_OTA_BASE_ADDRESS, timeout_ms);
+platform_err_t firmware_staging_erase_metadata(uint32_t timeout_ms, void (*pf_wait_ms)(uint32_t)) {
+    return bsp_storage_flash_sector_erase_with_wait(BOARD_STORAGE_OTA_BASE_ADDRESS, timeout_ms,
+                                                    pf_wait_ms);
 }
 
 platform_err_t firmware_staging_publish(uint32_t image_size, uint32_t crc32, uint32_t timeout_ms) {
@@ -83,11 +84,13 @@ platform_err_t firmware_staging_publish(uint32_t image_size, uint32_t crc32, uin
     return ret;
 }
 
-platform_err_t firmware_staging_erase(uint32_t offset, uint32_t timeout_ms) {
+platform_err_t
+firmware_staging_erase(uint32_t offset, uint32_t timeout_ms, void (*pf_wait_ms)(uint32_t)) {
     if (0U != offset % BSP_STORAGE_FLASH_SECTOR_SIZE_BYTES || offset >= FIRMWARE_STAGING_CAPACITY) {
         return PLATFORM_ERR_PARAM;
     }
-    return bsp_storage_flash_sector_erase(FIRMWARE_STAGING_BASE + offset, timeout_ms);
+    return bsp_storage_flash_sector_erase_with_wait(FIRMWARE_STAGING_BASE + offset, timeout_ms,
+                                                    pf_wait_ms);
 }
 
 platform_err_t

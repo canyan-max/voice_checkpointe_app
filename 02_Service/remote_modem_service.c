@@ -12,6 +12,11 @@
 #define REMOTE_QUIET_TIMEOUT_MS 6000U
 #define REMOTE_RECOVERY_TIMEOUT_MS 30000U
 #define REMOTE_FLOW_TIMEOUT_MS 120000U
+#define REMOTE_RETRY_DELAY_MS (10000U)
+#define REMOTE_SIM_RETRY_DELAY_MS (60000U)
+#define REMOTE_SIM_RETRY_COUNT (2U)
+#define REMOTE_RTU_PV_UNIT (0x01U)
+#define REMOTE_RTU_BMS_UNIT (0x08U)
 #define REMOTE_QUIET_READ 0U
 #define REMOTE_QUIET_WRITE 1U
 #define REMOTE_QUIET_RECOVER 2U
@@ -37,7 +42,9 @@ static const bsp_remote_modem_operation_t remote_modem_runtime_commands[] =
      BSP_REMOTE_MODEM_SUBSCRIBER_ID_QUERY, BSP_REMOTE_MODEM_REGISTRATION_QUERY,
      BSP_REMOTE_MODEM_CONNECTION_QUERY,    BSP_REMOTE_MODEM_CONFIG_EXIT};
 #define REMOTE_CONFIG_COUNT (sizeof(remote_modem_commands) / sizeof(remote_modem_commands[0]))
+#define REMOTE_CONFIG_FIRST_WRITE_STEP (1U) /* Step zero enters AT mode. */
 #define REMOTE_READ_COUNT (sizeof(remote_modem_runtime_commands) / sizeof(remote_modem_runtime_commands[0]))
+#define REMOTE_READ_EXIT_STEP (REMOTE_READ_COUNT - 1U)
 _Static_assert(REMOTE_CONFIG_COUNT <= 255U && REMOTE_READ_COUNT <= 255U,
                "Modem step counters must hold command counts");
 
@@ -59,6 +66,22 @@ uint8_t remote_modem_service_id_is_valid(const uint8_t *p_id, uint16_t size)
     }
     return 1U;
 }
+
+uint8_t remote_modem_service_data_ready(const remote_modem_status_t *p_status) {
+    return (NULL != p_status && REMOTE_MODEM_STAGE_NORMAL == p_status->stage &&
+            0U != (p_status->identity.valid_mask & REMOTE_MODEM_IDENTITY_ID));
+}
+
+uint8_t remote_modem_service_config_ready(const remote_modem_status_t *p_status) {
+    if (NULL == p_status || REMOTE_MODEM_CONFIG_RUNNING == p_status->config_result) {
+        return 0U;
+    }
+    return (REMOTE_MODEM_STAGE_BOOT_WAIT == p_status->stage ||
+            REMOTE_MODEM_STAGE_STARTUP_READ == p_status->stage ||
+            REMOTE_MODEM_STAGE_NORMAL == p_status->stage ||
+            REMOTE_MODEM_STAGE_FAULT == p_status->stage);
+}
+
 static void
 remote_quiet_start(remote_modem_service_t *s, uint8_t target, uint32_t now_ms)
 {
@@ -71,29 +94,36 @@ remote_quiet_start(remote_modem_service_t *s, uint8_t target, uint32_t now_ms)
     s->status.connected = 0U;
     (void)bsp_remote_modem_session_reset();
 }
-static void
-remote_fail(remote_modem_service_t *s, platform_err_t error, uint32_t now_ms)
-{
+static void remote_record_failure(remote_modem_service_t *s, platform_err_t error) {
     s->status.last_error   = error;
     s->status.failed_stage = s->status.stage;
     s->status.failed_step  = s->status.step;
     s->status.mode         = REMOTE_MODEM_MODE_CONFIGURATION;
     s->status.connected    = 0U;
     s->pending             = 0U;
+    s->config_takeover     = 0U;
     memset(&s->status.identity, 0, sizeof(s->status.identity));
-    if(REMOTE_MODEM_CONFIG_RUNNING == s->status.config_result)
-    {
+    if (REMOTE_MODEM_CONFIG_RUNNING == s->status.config_result) {
         s->status.config_result = REMOTE_MODEM_CONFIG_FAILED;
     }
-    if(0U == s->recovery_attempted)
-    {
+}
+
+static void remote_retry_wait(remote_modem_service_t *s, uint32_t now_ms) {
+    s->status.stage   = REMOTE_MODEM_STAGE_FAULT;
+    s->stage_start_ms = now_ms;
+}
+
+static void remote_fail(remote_modem_service_t *s, platform_err_t error, uint32_t now_ms) {
+    const uint8_t startup_read_failed = (REMOTE_MODEM_STAGE_STARTUP_READ == s->status.stage &&
+                                         REMOTE_MODEM_CONFIG_RUNNING != s->status.config_result);
+    remote_record_failure(s, error);
+    if (0U == s->status.sim_unavailable && 0U == startup_read_failed &&
+        0U == s->recovery_attempted) {
         s->recovery_attempted = 1U;
         s->flow_start_ms      = now_ms;
         remote_quiet_start(s, REMOTE_QUIET_RECOVER, now_ms);
-    }
-    else
-    {
-        s->status.stage = REMOTE_MODEM_STAGE_FAULT;
+    } else {
+        remote_retry_wait(s, now_ms);
         (void)bsp_remote_modem_session_reset();
     }
 }
@@ -170,12 +200,6 @@ static platform_err_t remote_query_commit(remote_modem_service_t          *s,
     operation = remote_modem_runtime_commands[s->status.step];
     switch(operation)
     {
-        case BSP_REMOTE_MODEM_SIM_QUERY:
-            if(0U == r->sim_ready)
-            {
-                return PLATFORM_ERR_HW;
-            }
-            break;
         case BSP_REMOTE_MODEM_DEVICE_ID_QUERY:
             if(0U == (r->identity.valid_mask & BSP_REMOTE_MODEM_ID_DEVICE))
             {
@@ -258,8 +282,50 @@ static platform_err_t remote_completion(remote_modem_service_t          *s,
 {
     platform_err_t result = r->command_result;
     s->pending            = 0U;
-    if(PLATFORM_ERR_OK != result)
-    {
+    if (REMOTE_MODEM_STAGE_STARTUP_READ == s->status.stage && s->status.step < REMOTE_READ_COUNT) {
+        const bsp_remote_modem_operation_t
+                      operation   = remote_modem_runtime_commands[s->status.step];
+        const uint8_t sim_missing = (BSP_REMOTE_MODEM_SIM_QUERY == operation &&
+                                     (0U != (r->events & BSP_REMOTE_MODEM_EVENT_SIM_NOT_READY) ||
+                                      (PLATFORM_ERR_OK == result && 0U == r->sim_ready)));
+        if (BSP_REMOTE_MODEM_SIM_QUERY == operation && PLATFORM_ERR_OK == result &&
+            0U == sim_missing) {
+            s->status.sim_unavailable  = 0U;
+            s->status.sim_retries_left = 0U;
+        }
+        if (0U != s->config_takeover && (PLATFORM_ERR_OK == result || 0U != sim_missing) &&
+            0U == (r->events & BSP_REMOTE_MODEM_EVENT_READY)) {
+            s->config_takeover = 0U;
+            if (BSP_REMOTE_MODEM_CONFIG_EXIT == operation) {
+                remote_quiet_start(s, REMOTE_QUIET_WRITE, now_ms);
+            } else {
+                /* The current AT command is complete and the module is already in AT mode. */
+                s->status.stage = REMOTE_MODEM_STAGE_WRITE_CONFIG;
+                s->status.step  = REMOTE_CONFIG_FIRST_WRITE_STEP;
+            }
+            return PLATFORM_ERR_OK;
+        }
+        if (0U != sim_missing) {
+            if (0U == s->status.sim_unavailable) {
+                s->status.sim_unavailable  = 1U;
+                s->status.sim_retries_left = REMOTE_SIM_RETRY_COUNT;
+            }
+            remote_record_failure(s, PLATFORM_ERR_HW);
+            /* Do not query SIM-dependent values. Use the normal AT exit step. */
+            s->status.step = REMOTE_READ_EXIT_STEP;
+            if (0U != (r->events & BSP_REMOTE_MODEM_EVENT_READY)) {
+                remote_retry_wait(s, now_ms);
+            }
+            return PLATFORM_ERR_OK;
+        }
+        if (BSP_REMOTE_MODEM_CONFIG_EXIT == operation && 0U != s->status.sim_unavailable &&
+            PLATFORM_ERR_OK == result) {
+            s->status.mode = REMOTE_MODEM_MODE_NORMAL;
+            remote_retry_wait(s, now_ms);
+            return PLATFORM_ERR_OK;
+        }
+    }
+    if (PLATFORM_ERR_OK != result) {
         return result;
     }
     switch(s->status.stage)
@@ -346,18 +412,21 @@ platform_err_t remote_modem_service_config_start(remote_modem_service_t *s,
     {
         return PLATFORM_ERR_HW;
     }
-    if((REMOTE_MODEM_STAGE_NORMAL != s->status.stage) &&
-       (REMOTE_MODEM_STAGE_FAULT != s->status.stage))
+    if (0U == remote_modem_service_config_ready(&s->status))
     {
         return PLATFORM_ERR_BUSY;
     }
     memcpy(s->requested_id, p_id, REMOTE_MODEM_ID_SIZE);
     s->status.config_result = REMOTE_MODEM_CONFIG_RUNNING;
     s->status.last_error    = PLATFORM_ERR_OK;
-    s->status.step          = 0U;
     s->recovery_attempted   = 0U;
     s->flow_start_ms        = now_ms;
-    remote_quiet_start(s, REMOTE_QUIET_WRITE, now_ms);
+    if (REMOTE_MODEM_STAGE_BOOT_WAIT == s->status.stage ||
+        REMOTE_MODEM_STAGE_STARTUP_READ == s->status.stage) {
+        s->config_takeover = 1U;
+    } else {
+        remote_quiet_start(s, REMOTE_QUIET_WRITE, now_ms);
+    }
     return PLATFORM_ERR_OK;
 }
 platform_err_t remote_modem_service_poll(remote_modem_service_t *s,
@@ -403,14 +472,16 @@ platform_err_t remote_modem_service_poll(remote_modem_service_t *s,
             remote_fail(s, result, now_ms);
             /* A fresh boot is a known synchronization boundary. Never lose
              * READY just because it also invalidated the pending command. */
-            if(0U != (report.events & BSP_REMOTE_MODEM_EVENT_READY))
+            if (0U != (report.events & BSP_REMOTE_MODEM_EVENT_READY) &&
+                0U == s->status.sim_unavailable)
             {
                 remote_boot_wait(s, now_ms, 1U);
             }
             return result;
         }
     }
-    if(0U != (report.events & BSP_REMOTE_MODEM_EVENT_READY))
+    if (0U != (report.events & BSP_REMOTE_MODEM_EVENT_READY) &&
+        (REMOTE_MODEM_STAGE_FAULT != s->status.stage || 0U == s->status.sim_unavailable))
     {
         if((REMOTE_MODEM_STAGE_NORMAL == s->status.stage) ||
            (REMOTE_MODEM_STAGE_FAULT == s->status.stage))
@@ -450,15 +521,32 @@ platform_err_t remote_modem_service_poll(remote_modem_service_t *s,
     }
     if(REMOTE_MODEM_STAGE_NORMAL == s->status.stage)
     {
-        if(0U != was_normal)
+        if (0U != was_normal && 0U != remote_modem_service_data_ready(&s->status))
         {
             *p_size = received;
         }
         return PLATFORM_ERR_OK;
     }
-    if(REMOTE_MODEM_STAGE_FAULT == s->status.stage)
-    {
-        return PLATFORM_ERR_OK;
+    if (REMOTE_MODEM_STAGE_FAULT == s->status.stage) {
+        const uint8_t  sim_retry = s->status.sim_unavailable;
+        const uint32_t delay_ms  = (0U != sim_retry) ? REMOTE_SIM_RETRY_DELAY_MS
+                                                     : REMOTE_RETRY_DELAY_MS;
+        if ((0U != sim_retry && 0U == s->status.sim_retries_left) ||
+            (now_ms - s->stage_start_ms) < delay_ms) {
+            return PLATFORM_ERR_OK;
+        }
+        if (0U != sim_retry) {
+            --s->status.sim_retries_left;
+        }
+        /* Keep the silence already observed during the retry delay. */
+        const uint32_t last_rx_ms = s->last_rx_ms;
+        const uint8_t  target     = (0U != sim_retry && REMOTE_MODEM_MODE_NORMAL == s->status.mode)
+                                        ? REMOTE_QUIET_READ
+                                        : REMOTE_QUIET_RECOVER;
+        s->flow_start_ms          = now_ms;
+        s->recovery_attempted     = 1U;
+        remote_quiet_start(s, target, now_ms);
+        s->last_rx_ms = last_rx_ms;
     }
     if((now_ms - s->flow_start_ms) >= REMOTE_FLOW_TIMEOUT_MS)
     {
@@ -472,7 +560,9 @@ platform_err_t remote_modem_service_poll(remote_modem_service_t *s,
            ((0U == s->boot_ready) &&
             ((now_ms - s->stage_start_ms) >= REMOTE_RESTART_TIMEOUT_MS)))
         {
-            remote_quiet_start(s, REMOTE_QUIET_READ, now_ms);
+            const uint8_t target = (0U != s->config_takeover) ? REMOTE_QUIET_WRITE : REMOTE_QUIET_READ;
+            s->config_takeover = 0U;
+            remote_quiet_start(s, target, now_ms);
         }
     }
     else if(REMOTE_MODEM_STAGE_QUIET == s->status.stage)
@@ -542,7 +632,7 @@ platform_err_t remote_modem_service_data_send(remote_modem_service_t *s,
     {
         return PLATFORM_ERR_HW;
     }
-    if(REMOTE_MODEM_STAGE_NORMAL != s->status.stage)
+    if (0U == remote_modem_service_data_ready(&s->status))
     {
         return PLATFORM_ERR_BUSY;
     }
@@ -552,4 +642,33 @@ platform_err_t remote_modem_service_data_send(remote_modem_service_t *s,
         remote_fail(s, result, now_ms);
     }
     return result;
+}
+
+size_t remote_modem_service_rtu_feed(remote_modem_rtu_rx_t *p_rx,
+                                     uint8_t               byte,
+                                     proto_modbus_read_fn_t pf_read,
+                                     void                  *p_context,
+                                     uint16_t              *p_storage,
+                                     size_t                 storage_words) {
+    if (NULL == p_rx || NULL == pf_read || NULL == p_storage ||
+        storage_words < (PROTO_MODBUS_READ_MAX_REPLY + 1U) / 2U ||
+        p_rx->used >= sizeof(p_rx->data)) {
+        return 0U;
+    }
+    p_rx->data[p_rx->used++] = byte;
+    if (p_rx->used < sizeof(p_rx->data)) {
+        return 0U;
+    }
+
+    proto_modbus_request_t request = {0};
+    if ((REMOTE_RTU_PV_UNIT == p_rx->data[0U] || REMOTE_RTU_BMS_UNIT == p_rx->data[0U]) &&
+        0U != proto_modbus_read_decode(p_rx->data, sizeof(p_rx->data), &request)) {
+        p_rx->used = 0U;
+        return proto_modbus_read_reply(&request, pf_read, p_context, p_storage, storage_words);
+    }
+
+    /* The modem can split/coalesce frames or put status text on the same UART. */
+    --p_rx->used;
+    memmove(p_rx->data, &p_rx->data[1U], p_rx->used);
+    return 0U;
 }

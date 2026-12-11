@@ -78,6 +78,9 @@ static void remote_event(void *p_context, const e27_d_event_t *p_event)
             remote_report.events |= BSP_REMOTE_MODEM_EVENT_COMMAND_DONE;
             remote_report.command_result = remote_result_from_chip(
                 p_event->result);
+            if (E27_D_RET_SIM_NOT_READY == p_event->result) {
+                remote_report.events |= BSP_REMOTE_MODEM_EVENT_SIM_NOT_READY;
+            }
             break;
         case E27_D_EVENT_LINK:
             if(1U == p_event->channel)
@@ -320,9 +323,9 @@ platform_err_t bsp_remote_modem_poll(uint32_t                   now_ms,
         if(PLATFORM_ERR_OK == remote_report.command_result)
         {
             plat_log_i("4G AT reply OK");
-        }
-        else
-        {
+        } else if (0U != (remote_report.events & BSP_REMOTE_MODEM_EVENT_SIM_NOT_READY)) {
+            plat_log_w("4G SIM not recognized");
+        } else {
             plat_log_e("4G AT reply failed, ret=%d",
                        (int32_t)remote_report.command_result);
         }

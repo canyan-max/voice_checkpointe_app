@@ -36,7 +36,7 @@
 
 /* private define ------------------------------------------------------------*/
 /* add user code begin private define */
-#define START_TEST_4G_ENABLED               (1U) /* Disable AT traffic for power measurements. */
+#define START_MODEM_ENABLED                 (1U) /* Disable AT traffic for power measurements. */
 
 /* add user code end private define */
 
@@ -113,11 +113,14 @@ static void startup_comm_start(void) {
     }
 }
 
-#if START_TEST_4G_ENABLED
-static void startup_modem_test(void) {
-    const remote_modem_app_io_t modem_io = {NULL, NULL, 1U};
-    plat_log_i("4G application init=%d, test: newline echo enabled",
-               (int32_t)remote_modem_app_init(&modem_io));
+#if START_MODEM_ENABLED
+static void startup_modem_start(void) {
+    const remote_modem_app_io_t modem_io = {
+        .pf_modbus_read = comm_app_energy_read,
+        .pf_file_receive = remote_file_app_receive,
+        .pf_file_active = remote_file_app_is_active
+    };
+    plat_log_i("4G application init=%d", (int32_t)remote_modem_app_init(&modem_io));
 }
 #endif
 
@@ -133,7 +136,10 @@ static void startup_media_start(const qspi_access_t *p_access) {
             .pf_present = usb_upgrade_port_media_present,
             .pf_release = usb_upgrade_port_media_release
         },
-        .pf_post_events = board_poll_app_post_media_events
+        .pf_post_events = board_poll_app_post_media_events,
+#if START_MODEM_ENABLED
+        .pf_remote_send = remote_modem_app_send_notify
+#endif
     };
     if (0U == board_media_app_start(&media_io, p_access, checkpoint_runtime_import)) {
         plat_log_e("Board media task unavailable");
@@ -279,8 +285,6 @@ void start_or_test_f(void *pvParameters)
 
   /* add user code begin start_or_test_f 2 */
   const platform_err_t log_ret = plat_log_init();
-  plat_log_e("NEWAPP");
-//  plat_log_e("OLDAPP");
   const platform_err_t pir_irq_ret = bsp_edge_input_pir_init();
   if (PLATFORM_ERR_OK != pir_irq_ret)
   {
@@ -298,10 +302,10 @@ void start_or_test_f(void *pvParameters)
     }
   }
   startup_comm_start();
-#if START_TEST_4G_ENABLED
-  startup_modem_test();
-#endif
   startup_media_start(p_qspi_access);
+#if START_MODEM_ENABLED
+  startup_modem_start();
+#endif
   /* Key input can submit media requests once the media App has been started. */
   if (0U == board_poll_app_start(checkpoint_runtime_pir_poll))
   {

@@ -59,8 +59,7 @@ static void complete(e27_d_device_t *d, e27_d_ret_t result)
     e.command       = d->command;
     e.result        = result;
     d->pending      = 0U;
-    if(E27_D_RET_OK != result)
-    {
+    if (E27_D_RET_OK != result && E27_D_RET_SIM_NOT_READY != result) {
         d->mode = E27_D_MODE_UNKNOWN;
     }
     emit(d, &e);
@@ -377,7 +376,11 @@ static void line_process(e27_d_device_t *d)
              ((0 == strncmp(p, "+CMS ERROR", 10U)) &&
               (('\0' == p[10]) || (':' == p[10]) || (' ' == p[10])))))
     {
-        complete(d, E27_D_RET_REJECTED);
+        /* V1.0.1 section 1.13.3: this terminal reply reports no recognized SIM. */
+        const e27_d_ret_t result = (E27_D_CMD_CPIN == d->command && 0 == strcmp(p, "+CME ERROR"))
+                                       ? E27_D_RET_SIM_NOT_READY
+                                       : E27_D_RET_REJECTED;
+        complete(d, result);
         return;
     }
     else if(0 == strncmp(p, "+STATUS: ", 9U))

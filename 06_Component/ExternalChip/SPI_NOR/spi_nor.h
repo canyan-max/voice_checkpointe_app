@@ -110,6 +110,12 @@ spi_nor_ret_t spi_nor_program(spi_nor_device_t *p_device,
 spi_nor_ret_t
 spi_nor_sector_erase(spi_nor_device_t *p_device, uint32_t address, uint32_t timeout_ms);
 
+/* Optional per-operation wait between busy polls; NULL uses the configured delay. */
+spi_nor_ret_t spi_nor_sector_erase_with_wait(spi_nor_device_t *p_device,
+                                             uint32_t          address,
+                                             uint32_t          timeout_ms,
+                                             void (*pf_wait_ms)(uint32_t));
+
 #ifdef __cplusplus
 }
 #endif

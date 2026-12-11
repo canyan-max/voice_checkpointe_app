@@ -14,8 +14,7 @@ extern "C"
 #define E27_D_TEXT_MAX_SIZE 256U
 #define E27_D_LINE_CAPACITY 384U
 
-typedef enum
-{
+typedef enum {
     E27_D_RET_OK = 0,
     E27_D_RET_PARAM,
     E27_D_RET_IO,
@@ -24,7 +23,8 @@ typedef enum
     E27_D_RET_NOT_READY,
     E27_D_RET_REJECTED,
     E27_D_RET_OVERFLOW,
-    E27_D_RET_RESET
+    E27_D_RET_RESET,
+    E27_D_RET_SIM_NOT_READY
 } e27_d_ret_t;
 
 /* Last confirmed mode. UNKNOWN requires a fresh ENTER transaction. */
