@@ -71,7 +71,8 @@ extern "C"
 #define BOARD_UART_RS485            ((plat_uart_id_t)1U)
 #define BOARD_UART_VTX316           ((plat_uart_id_t)2U)
 #define BOARD_UART_RS485_MASTER     ((plat_uart_id_t)3U)
-#define BOARD_UART_RESOURCE_NUM     ((plat_uart_id_t)4U)
+#define BOARD_UART_LOG              ((plat_uart_id_t)4U) /* TX only. */
+#define BOARD_UART_RESOURCE_NUM     ((plat_uart_id_t)5U)
 
 #define BOARD_I2S_AUDIO_OUTPUT      ((plat_i2s_id_t)0U)
 #define BOARD_I2S_RESOURCE_NUM      ((plat_i2s_id_t)1U)

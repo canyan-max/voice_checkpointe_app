@@ -32,8 +32,8 @@ static e27_d_ret_t remote_transmit(void          *p_context,
 {
     platform_err_t result;
     (void)p_context;
-    plat_log_i("4G AT TX (%u bytes): %.*s", (unsigned int)size, (int)size,
-               (const char *)p_data);
+    /* AT text can contain credentials or identifiers even when debugging. */
+    plat_log_d("4G AT TX bytes=%u", (unsigned int)size);
     result = plat_uart_send(BOARD_UART_REMOTE_4G, p_data, size, timeout_ms);
     if(PLATFORM_ERR_OK != result)
     {
@@ -306,11 +306,7 @@ platform_err_t bsp_remote_modem_poll(uint32_t                   now_ms,
         (void)e27_d_response_process(&remote_device, p_data, *p_size);
         if((0U != trace_reply) && (0U != *p_size))
         {
-            /* Bound diagnostics so UART logging does not dump full streams. */
-            plat_log_i("4G AT RX (%u bytes, first 160): %.*s",
-                       (unsigned int)*p_size,
-                       (int)((*p_size > 160U) ? 160U : *p_size),
-                       (const char *)p_data);
+            plat_log_d("4G AT RX bytes=%u", (unsigned int)*p_size);
         }
     }
     else
@@ -322,7 +318,7 @@ platform_err_t bsp_remote_modem_poll(uint32_t                   now_ms,
     {
         if(PLATFORM_ERR_OK == remote_report.command_result)
         {
-            plat_log_i("4G AT reply OK");
+            plat_log_d("4G AT reply OK");
         } else if (0U != (remote_report.events & BSP_REMOTE_MODEM_EVENT_SIM_NOT_READY)) {
             plat_log_w("4G SIM not recognized");
         } else {

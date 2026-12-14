@@ -5,6 +5,7 @@
 双击 `file_transfer_tool.exe`，依次输入虚拟 COM 号、波特率和文件路径。交互模式默认 9600；串口号和波特率按电脑虚拟串口实际配置填写。也可以用 PowerShell 或 Git Bash：
 
 ```powershell
+./file_transfer_tool.exe --help
 ./file_transfer_tool.exe list
 ./file_transfer_tool.exe send COM14 9600 "D:/firmware/UPDATE.BIN"
 ```

@@ -44,6 +44,8 @@ typedef enum AUDIO_IMPORT_RESULT_T {
 typedef struct AUDIO_IMPORT_BATCH_RESULT_T {
     audio_import_result_t config;
     audio_import_result_t mp3;
+    audio_import_result_t deletion;
+    uint8_t               mp3_no_space;
 } audio_import_batch_result_t;
 
 /* Called with the shared QSPI lock held. Return nonzero on successful save. */

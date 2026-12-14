@@ -39,6 +39,7 @@ static lfs_file_t storage_filesystem_file;
 static uint32_t   storage_filesystem_timeout_ms;
 static uint8_t    storage_filesystem_mounted;
 static uint8_t    storage_filesystem_file_opened;
+static uint8_t    s_flash_ready;
 
 static int storage_filesystem_service_read(const struct lfs_config *p_config,
                                            lfs_block_t              block,
@@ -279,6 +280,7 @@ storage_filesystem_service_init(uint32_t timeout_ms, uint8_t *p_was_formatted)
 
     *p_was_formatted              = 0U;
     storage_filesystem_timeout_ms = timeout_ms;
+    s_flash_ready                 = 0U;
     flash_ret                     = bsp_storage_flash_init(timeout_ms);
     if(PLATFORM_ERR_OK != flash_ret)
     {
@@ -287,6 +289,7 @@ storage_filesystem_service_init(uint32_t timeout_ms, uint8_t *p_was_formatted)
                    : STORAGE_FILESYSTEM_SERVICE_RET_HW;
     }
 
+    s_flash_ready = 1U;
     lfs_ret = lfs_mount(&storage_filesystem, &storage_filesystem_config);
     if(LFS_ERR_OK != lfs_ret)
     {
@@ -332,6 +335,26 @@ storage_filesystem_service_ret_t storage_filesystem_service_deinit(void)
         storage_filesystem_mounted = 0U;
     }
     return storage_filesystem_service_ret_from_lfs(ret);
+}
+
+storage_filesystem_service_ret_t storage_filesystem_service_format(void) {
+    if (0U == s_flash_ready || 0U != storage_filesystem_file_opened || NULL != p_stream_temp_path ||
+        0U != s_reader_open) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+    if (0U != storage_filesystem_mounted) {
+        const storage_filesystem_service_ret_t ret = storage_filesystem_service_deinit();
+        if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
+            return ret;
+        }
+    }
+
+    const int format_ret = lfs_format(&storage_filesystem, &storage_filesystem_config);
+    /* Recover a mount if possible, but always report a failed format to the caller. */
+    const int mount_ret        = lfs_mount(&storage_filesystem, &storage_filesystem_config);
+    storage_filesystem_mounted = LFS_ERR_OK == mount_ret;
+    return storage_filesystem_service_ret_from_lfs((LFS_ERR_OK == format_ret) ? mount_ret
+                                                                              : format_ret);
 }
 
 storage_filesystem_service_ret_t storage_filesystem_service_file_open(
@@ -497,6 +520,45 @@ storage_filesystem_service_ret_t storage_filesystem_service_file_replace(const c
     }
     return storage_filesystem_service_ret_from_lfs(
         lfs_rename(&storage_filesystem, p_source, p_destination));
+}
+
+storage_filesystem_service_ret_t storage_filesystem_service_space_get(uint32_t *p_free_bytes) {
+    if (NULL == p_free_bytes) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    if (0U == storage_filesystem_mounted) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+
+    const lfs_ssize_t used_blocks = lfs_fs_size(&storage_filesystem);
+    if (used_blocks < 0) {
+        return storage_filesystem_service_ret_from_lfs(used_blocks);
+    }
+    const uint32_t used = (uint32_t)used_blocks;
+    *p_free_bytes       = (used < STORAGE_FILESYSTEM_SERVICE_BLOCK_COUNT)
+                              ? (STORAGE_FILESYSTEM_SERVICE_BLOCK_COUNT - used) *
+                                    STORAGE_FILESYSTEM_SERVICE_BLOCK_SIZE
+                              : 0U;
+    return STORAGE_FILESYSTEM_SERVICE_RET_OK;
+}
+
+storage_filesystem_service_ret_t storage_filesystem_service_file_remove(const char *p_path) {
+    if (NULL == p_path) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    if (0U == storage_filesystem_mounted || 0U != storage_filesystem_file_opened ||
+        0U != s_reader_open || NULL != p_stream_temp_path) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+    struct lfs_info info = {0};
+    const int       ret  = lfs_stat(&storage_filesystem, p_path, &info);
+    if (LFS_ERR_OK != ret) {
+        return storage_filesystem_service_ret_from_lfs(ret);
+    }
+    if (LFS_TYPE_REG != info.type) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    return storage_filesystem_service_ret_from_lfs(lfs_remove(&storage_filesystem, p_path));
 }
 
 storage_filesystem_service_ret_t storage_filesystem_service_directory_ensure(const char *p_path) {

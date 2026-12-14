@@ -116,6 +116,9 @@ static const at32f435_uart_cfg_t uart_cfg[BOARD_UART_RESOURCE_NUM] =
         BOARD_UART_RS485_MASTER_RX_DMA_ERROR,
         (uint8_t *)s_uart_rs485_master_rx_storage,
         AT32F435_UART_RS485_MASTER_RX_SIZE
+    },
+    [BOARD_UART_LOG] = {
+        .p_uart = BOARD_UART_LOG_INSTANCE
     }
 };
 
@@ -389,6 +392,11 @@ platform_err_t plat_uart_receive_start(plat_uart_id_t id)
     }
 
     p_cfg = &uart_cfg[id];
+    if(NULL == p_cfg->p_rx_dma)
+    {
+        return PLATFORM_ERR_PARAM;
+    }
+
     p_rx = &uart_rx_table[id];
     if(0U != p_rx->is_started)
     {
@@ -504,6 +512,11 @@ platform_err_t plat_uart_set_rx_callback(plat_uart_id_t    id,
         return PLATFORM_ERR_PARAM;
     }
 
+    if(NULL == uart_cfg[id].p_rx_dma)
+    {
+        return PLATFORM_ERR_PARAM;
+    }
+
     uart_rx_table[id].callback = cb;
     return PLATFORM_ERR_OK;
 }
@@ -607,7 +620,7 @@ void plat_uart_rx_dma_irq_handler(plat_uart_id_t id)
     if(((uint32_t)id >= (uint32_t)BOARD_UART_RESOURCE_NUM) ||
        (0U == uart_rx_table[id].is_started))
     {
-        if((uint32_t)id < (uint32_t)BOARD_UART_RESOURCE_NUM)
+        if(((uint32_t)id < (uint32_t)BOARD_UART_RESOURCE_NUM) && (NULL != uart_cfg[id].p_rx_dma))
         {
             dma_flag_clear(uart_cfg[id].rx_dma_global_flag);
         }

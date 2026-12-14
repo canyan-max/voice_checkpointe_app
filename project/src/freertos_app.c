@@ -13,6 +13,7 @@
 /* private includes ----------------------------------------------------------*/
 /* add user code begin private includes */
 #include "plat_log.h"
+#include "log_uart_port.h"
 #include "bsp_edge_input.h"
 #include "board_media_app.h"
 #include "board_poll_app.h"
@@ -82,8 +83,8 @@ static void startup_tf_presence_init(void) {
     sd_card_presence_app_poll();
 }
 
-static void startup_audio_init(const qspi_access_t *p_access, platform_err_t log_ret) {
-    plat_log_i("Audio MP3 application start, log_init=%d", (int32_t)log_ret);
+static void startup_audio_init(const qspi_access_t *p_access) {
+    plat_log_i("Audio MP3 application start");
     checkpoint_runtime_apply_startup_settings();
     const platform_err_t presentation_ret = voice_presentation_app_init();
     plat_log_i("Voice presentation app init=%d, idle display/LEDs=off",
@@ -288,7 +289,7 @@ void start_or_test_f(void *pvParameters)
   /* add user code end start_or_test_f 0 */
 
   /* add user code begin start_or_test_f 2 */
-  const platform_err_t log_ret = plat_log_init();
+  (void)board_log_start();
   const platform_err_t i2c_ret = i2c_access_port_init();
   if (PLATFORM_ERR_OK != i2c_ret)
   {
@@ -311,7 +312,7 @@ void start_or_test_f(void *pvParameters)
   }
   const qspi_access_t *p_qspi_access = startup_storage_init(PLATFORM_ERR_OK == i2c_ret);
   startup_tf_presence_init();
-  startup_audio_init(p_qspi_access, log_ret);
+  startup_audio_init(p_qspi_access);
   if (PLATFORM_ERR_OK == pir_irq_ret)
   {
     const platform_err_t pir_ret = checkpoint_runtime_pir_init(bsp_edge_input_pir_count);

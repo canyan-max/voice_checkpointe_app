@@ -52,6 +52,9 @@ storage_filesystem_service_ret_t storage_filesystem_service_init(
 
 storage_filesystem_service_ret_t storage_filesystem_service_deinit(void);
 
+/* Destructively recreate and mount the filesystem partition. Caller owns the FS lock. */
+storage_filesystem_service_ret_t storage_filesystem_service_format(void);
+
 storage_filesystem_service_ret_t storage_filesystem_service_file_open(
     const char *p_path,
     storage_filesystem_service_open_mode_t mode);
@@ -76,6 +79,11 @@ storage_filesystem_service_ret_t storage_filesystem_service_file_close(void);
 /* Replace the destination in one filesystem operation; both files must be closed. */
 storage_filesystem_service_ret_t storage_filesystem_service_file_replace(const char *p_source,
                                                                         const char *p_destination);
+
+/* Estimated free allocation bytes. File overhead may reduce usable payload. */
+storage_filesystem_service_ret_t storage_filesystem_service_space_get(uint32_t *p_free_bytes);
+/* Remove one regular file; a missing file returns NOT_FOUND. Both calls require the FS lock. */
+storage_filesystem_service_ret_t storage_filesystem_service_file_remove(const char *p_path);
 
 /* Separate streaming writer so callers can save short config files between chunks.
  * Serialize every call to this service with the same filesystem/Flash lock. */

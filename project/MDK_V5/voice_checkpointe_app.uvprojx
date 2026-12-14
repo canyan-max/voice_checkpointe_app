@@ -337,9 +337,9 @@
             <v6Rtti>0</v6Rtti>
             <VariousControls>
               <MiscControls></MiscControls>
-              <Define>AT32F435VGT7, USE_STDPERIPH_DRIVER, USE_DEBUG_LOG, LFS_DEFINES=lfs_config.h</Define>
+              <Define>AT32F435VGT7, USE_STDPERIPH_DRIVER, USE_DEBUG_LOG, LOGGER_USE_OS=1, LFS_DEFINES=lfs_config.h</Define>
               <Undefine></Undefine>
-              <IncludePath>..\..\libraries\drivers\inc;..\..\libraries\cmsis\cm4\core_support;..\..\libraries\cmsis\cm4\device_support;..\inc;..\..\00_Project_Config;..\..\01_App;..\..\02_Service;..\..\04_Impl\mcu_at32;..\..\03_Platform\bsp;..\..\03_Platform\comm;..\..\03_Platform\mcu_interface;..\..\06_Component\EasyLog\Src;..\..\06_Component\EasyLog\Inc;..\..\06_Component\Kfifo;..\..\06_Component\Minimp3;..\..\06_Component\ExternalChip\CS4344;..\..\06_Component\ExternalChip\TPA3116;..\..\06_Component\ExternalChip\VTX316;..\..\06_Component\ExternalChip\CAT5171;..\..\06_Component\ExternalChip\HT24C256;..\..\06_Component\ExternalChip\GT20L16S1Y;..\..\06_Component\ExternalChip\SPI_NOR;..\..\06_Component\ExternalChip\E27_D;..\..\06_Component\Button;..\..\06_Component\Protocol;..\..\06_Component\Littlefs;..\..\06_Component\FirmwareCrypto\Monocypher;..\..\06_Component\FirmwareCrypto\TinyCrypt\include;../../middlewares/usb_drivers/inc;../../middlewares/3rd_party/fatfs/source;../../middlewares/freertos/source/include;../../middlewares/freertos/source/portable/memmang;../../middlewares/freertos/source/portable/GCC/ARM_CM4F</IncludePath>
+              <IncludePath>..\..\libraries\drivers\inc;..\..\libraries\cmsis\cm4\core_support;..\..\libraries\cmsis\cm4\device_support;..\inc;..\..\00_Project_Config;..\..\01_App;..\..\02_Service;..\..\04_Impl\mcu_at32;..\..\03_Platform\bsp;..\..\03_Platform\comm;..\..\03_Platform\mcu_interface;..\..\06_Component\Log;..\..\06_Component\Log\examples\freertos;..\..\06_Component\Kfifo;..\..\06_Component\Minimp3;..\..\06_Component\ExternalChip\CS4344;..\..\06_Component\ExternalChip\TPA3116;..\..\06_Component\ExternalChip\VTX316;..\..\06_Component\ExternalChip\CAT5171;..\..\06_Component\ExternalChip\HT24C256;..\..\06_Component\ExternalChip\GT20L16S1Y;..\..\06_Component\ExternalChip\SPI_NOR;..\..\06_Component\ExternalChip\E27_D;..\..\06_Component\Button;..\..\06_Component\Protocol;..\..\06_Component\Littlefs;..\..\06_Component\FirmwareCrypto\Monocypher;..\..\06_Component\FirmwareCrypto\TinyCrypt\include;../../middlewares/usb_drivers/inc;../../middlewares/3rd_party/fatfs/source;../../middlewares/freertos/source/include;../../middlewares/freertos/source/portable/memmang;../../middlewares/freertos/source/portable/GCC/ARM_CM4F</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -606,6 +606,11 @@
               <FileName>freertos_app.c</FileName>
               <FileType>1</FileType>
               <FilePath>../src/freertos_app.c</FilePath>
+            </File>
+            <File>
+              <FileName>log_uart_port.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../src/log_uart_port.c</FilePath>
             </File>
             <File>
               <FileName>usb_upgrade_port.c</FileName>
@@ -1188,11 +1193,6 @@
               <FilePath>..\..\04_Impl\mcu_at32\at32f435_qspi.c</FilePath>
             </File>
             <File>
-              <FileName>at32f435_log.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\04_Impl\mcu_at32\at32f435_log.c</FilePath>
-            </File>
-            <File>
               <FileName>at32f435_sys.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\04_Impl\mcu_at32\at32f435_sys.c</FilePath>
@@ -1353,35 +1353,15 @@
               <FilePath>..\..\06_Component\Minimp3\minimp3.c</FilePath>
             </File>
             <File>
-              <FileName>elog.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\06_Component\EasyLog\Src\elog.c</FilePath>
-            </File>
-            <File>
-              <FileName>elog_async.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\06_Component\EasyLog\Src\elog_async.c</FilePath>
-            </File>
-            <File>
-              <FileName>elog_buf.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\06_Component\EasyLog\Src\elog_buf.c</FilePath>
-            </File>
-            <File>
-              <FileName>elog_port.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\06_Component\EasyLog\Src\elog_port.c</FilePath>
-            </File>
-            <File>
-              <FileName>elog_utils.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\06_Component\EasyLog\Src\elog_utils.c</FilePath>
-            </File>
-            <File>
               <FileName>button.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\06_Component\Button\button.c</FilePath>
             </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>06_Component/Littlefs</GroupName>
+          <Files>
             <File>
               <FileName>lfs.c</FileName>
               <FileType>1</FileType>
@@ -1406,6 +1386,31 @@
               <FileName>lfs_config.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\..\06_Component\Littlefs\lfs_config.h</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>06_Component/Log</GroupName>
+          <Files>
+            <File>
+              <FileName>logger.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\06_Component\Log\logger.c</FilePath>
+            </File>
+            <File>
+              <FileName>logger.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\06_Component\Log\logger.h</FilePath>
+            </File>
+            <File>
+              <FileName>logger_freertos.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\06_Component\Log\examples\freertos\logger_freertos.c</FilePath>
+            </File>
+            <File>
+              <FileName>logger_freertos.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\06_Component\Log\examples\freertos\logger_freertos.h</FilePath>
             </File>
           </Files>
         </Group>

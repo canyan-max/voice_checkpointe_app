@@ -26,6 +26,7 @@
 /* define   -------------------------------------------------------------------------------------*/
 #define CHECKPOINT_FLASH_TIMEOUT_MS         (100U)
 #define CHECKPOINT_SAVE_QUIET_MS            (250U)
+#define CHECKPOINT_VOLUME_SAVE_QUIET_MS     (2000U)
 
 /* typedef --------------------------------------------------------------------------------------*/
 
@@ -39,10 +40,10 @@ typedef struct CHECKPOINT_PIR_SNAPSHOT_T {
 
 /* variables ------------------------------------------------------------------------------------*/
 /* COMM owns live settings once started; media uses only the storage import API. */
-static checkpoint_config_t  s_checkpoint_config;
-static uint8_t              s_checkpoint_storage_ready;
-static uint8_t              s_checkpoint_save_pending;
-static uint32_t             s_checkpoint_save_since_ms;
+static checkpoint_config_t s_checkpoint_config;
+static uint8_t             s_checkpoint_storage_ready;
+static uint32_t            s_checkpoint_save_quiet_ms; /* Zero when no save is pending. */
+static uint32_t            s_checkpoint_save_since_ms;
 /* One slot can be published and one borrowed by board polling while COMM fills
  * the third. Only slot selection and publication need a critical section. */
 static checkpoint_pir_snapshot_t        s_pir_slots[3U];
@@ -60,12 +61,27 @@ _Static_assert(PROTO_CHECKPOINT_VOLUME_MAX == CHECKPOINT_CONFIG_VOLUME_MAX,
                "Protocol and configuration volume limits must match");
 _Static_assert(PROTO_CONFIG_PAYLOAD_BYTES == REMOTE_MODEM_ID_SIZE, "4G ID length mismatch");
 
-static platform_err_t checkpoint_config_mark_changed(platform_err_t ret) {
-    if ((PLATFORM_ERR_OK == ret) && (0U != s_checkpoint_storage_ready)) {
-        s_checkpoint_save_pending  = 1U;
+static void checkpoint_config_schedule_save(uint32_t quiet_ms) {
+    /* A pending save for other settings keeps its shorter delay. */
+    if (0U != s_checkpoint_storage_ready &&
+        (0U == s_checkpoint_save_quiet_ms || quiet_ms <= s_checkpoint_save_quiet_ms)) {
+        s_checkpoint_save_quiet_ms = quiet_ms;
         s_checkpoint_save_since_ms = plat_tick_get_ms();
     }
+}
+
+static platform_err_t checkpoint_config_mark_changed(platform_err_t ret) {
+    if (PLATFORM_ERR_OK == ret) {
+        checkpoint_config_schedule_save(CHECKPOINT_SAVE_QUIET_MS);
+    }
     return ret;
+}
+
+static void checkpoint_volume_changed(checkpoint_config_t *p_config, uint8_t level) {
+    if (p_config->volume_level != level) {
+        p_config->volume_level = level;
+        checkpoint_config_schedule_save(CHECKPOINT_VOLUME_SAVE_QUIET_MS);
+    }
 }
 
 static void checkpoint_pir_publish(const checkpoint_config_t *p_config) {
@@ -131,22 +147,20 @@ static void checkpoint_comm_device_id_changed(void *p_context, uint8_t device_id
 static void checkpoint_comm_config_poll(void) {
     checkpoint_config_t *p_config     = &s_checkpoint_config;
     uint8_t              volume_level = 0U;
-    if ((0U != s_checkpoint_storage_ready) &&
-        (PLATFORM_ERR_OK == audio_volume_app_get(&volume_level)) &&
-        (p_config->volume_level != volume_level)) {
-        p_config->volume_level = volume_level;
-        (void)checkpoint_config_mark_changed(PLATFORM_ERR_OK);
+    if (0U != s_checkpoint_storage_ready &&
+        PLATFORM_ERR_OK == audio_volume_app_get(&volume_level)) {
+        checkpoint_volume_changed(p_config, volume_level);
     }
-    if (0U == s_checkpoint_save_pending) {
+    if (0U == s_checkpoint_save_quiet_ms) {
         return;
     }
     const uint32_t now_ms = plat_tick_get_ms();
-    if ((uint32_t)(now_ms - s_checkpoint_save_since_ms) < CHECKPOINT_SAVE_QUIET_MS) {
+    if ((uint32_t)(now_ms - s_checkpoint_save_since_ms) < s_checkpoint_save_quiet_ms) {
         return;
     }
 
     if (0U != checkpoint_persist_app_submit(p_config)) {
-        s_checkpoint_save_pending = 0U;
+        s_checkpoint_save_quiet_ms = 0U;
     }
 }
 
@@ -276,9 +290,9 @@ checkpoint_comm_output_setting_set(void *p_context, uint8_t command, uint8_t val
         case PROTO_CHECKPOINT_VOLUME:
             ret = audio_volume_app_set(value);
             if (PLATFORM_ERR_OK == ret) {
-                p_config->volume_level = value;
+                checkpoint_volume_changed(p_config, value);
             }
-            break;
+            return ret;
         case PROTO_CHECKPOINT_FEATURES:
             ret = checkpoint_config_features_set(p_config, value);
             break;

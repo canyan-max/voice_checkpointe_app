@@ -31,13 +31,19 @@
 #define AUDIO_IMPORT_CHUNK_BYTES (1024U)
 #define AUDIO_IMPORT_PROGRESS_MS (2000U)
 #define AUDIO_IMPORT_MAX_IDS (128U)
+#define AUDIO_IMPORT_MAX_DELETE_IDS (32U)
+#define AUDIO_IMPORT_FREE_MARGIN_BYTES (16U * 1024U)
 
 _Static_assert(1 == FF_LFN_UNICODE, "Audio import expects FatFs UTF-16 file names");
+_Static_assert(sizeof(FSIZE_t) <= sizeof(uint32_t), "Audio import expects 32-bit file sizes");
 
 /* typedef --------------------------------------------------------------------------------------*/
 
 typedef enum AUDIO_IMPORT_STATE_T {
     AUDIO_IMPORT_IDLE = 0U,
+    AUDIO_IMPORT_DELETE_LIST,
+    AUDIO_IMPORT_FORMAT,
+    AUDIO_IMPORT_DELETE,
     AUDIO_IMPORT_CONFIG,
     AUDIO_IMPORT_SCAN,
     AUDIO_IMPORT_FIND,
@@ -57,6 +63,7 @@ typedef struct AUDIO_IMPORT_ENTRY_T {
 static audio_import_state_t       s_state;
 static audio_import_save_config_t pf_save_config;
 static audio_import_result_t      s_config_result;
+static audio_import_result_t      s_delete_result;
 static uint8_t                    s_config_data[CHECKPOINT_CONFIG_FILE_MAX_BYTES];
 static qspi_access_t              s_lock;
 static audio_import_app_media_t   s_media;
@@ -66,6 +73,7 @@ static FIL                        s_file;
 static FILINFO                    s_info;
 /* The media worker owns all buffers and handles for the current batch. */
 static audio_import_entry_t s_ids[AUDIO_IMPORT_MAX_IDS];
+static uint32_t             s_delete_ids[AUDIO_IMPORT_MAX_DELETE_IDS];
 static TCHAR                s_source_path[AUDIO_IMPORT_PATH_CAPACITY];
 static TCHAR                s_drive[3U];
 static uint8_t              s_chunk[AUDIO_IMPORT_CHUNK_BYTES];
@@ -77,13 +85,18 @@ static uint32_t             s_id;
 static uint32_t             s_title_size;
 static uint32_t             s_remaining;
 static uint32_t             s_file_size;
+static uint32_t             s_free_before_copy;
 static uint32_t             s_batch_start_ms;
 static uint32_t             s_file_start_ms;
 static uint32_t             s_last_progress_ms;
 static uint32_t             s_imported;
 static uint32_t             s_conflicts;
 static uint32_t             s_failed;
+static uint32_t             s_delete_count;
+static uint32_t             s_delete_index;
 static UINT                 s_chunk_size;
+static uint8_t              s_format_requested;
+static uint8_t              s_no_space;
 static uint8_t              s_dir_open;
 static uint8_t              s_file_open;
 static uint8_t              s_stream_open;
@@ -236,6 +249,162 @@ static void audio_import_discard(const char *p_reason, unsigned int detail, uint
     s_state              = AUDIO_IMPORT_DISCARD;
 }
 
+static void audio_import_no_space(void) {
+    s_no_space = 1U;
+    plat_log_e(
+        "AUDIO_IMPORT id=%lu no space: file=%lu bytes free_before_copy~%lu bytes; file not saved",
+        (unsigned long)s_id, (unsigned long)s_file_size, (unsigned long)s_free_before_copy);
+    ++s_failed;
+    s_stop_after_discard = 0U;
+    s_state              = AUDIO_IMPORT_DISCARD;
+}
+
+static uint8_t audio_import_delete_separator(uint8_t ch) {
+    return ' ' == ch || '\t' == ch || '\r' == ch || '\n' == ch;
+}
+
+/* Decode the entire media command before any QSPI write. */
+static uint8_t audio_import_delete_list_parse(uint32_t size) {
+    if (0U == size || size > sizeof(s_chunk)) {
+        return 0U;
+    }
+    uint32_t pos = (size >= 3U && 0xEFU == s_chunk[0U] && 0xBBU == s_chunk[1U] &&
+                    0xBFU == s_chunk[2U])
+                       ? 3U
+                       : 0U;
+    while (pos < size && 0U != audio_import_delete_separator(s_chunk[pos])) {
+        ++pos;
+    }
+    while (pos < size && 0U != audio_import_delete_separator(s_chunk[size - 1U])) {
+        --size;
+    }
+    if (sizeof("FORMAT") - 1U == size - pos &&
+        0 == memcmp(&s_chunk[pos], "FORMAT", sizeof("FORMAT") - 1U)) {
+        s_format_requested = 1U;
+        return 1U;
+    }
+
+    uint32_t count = 0U;
+    while (pos < size) {
+        if (0U != audio_import_delete_separator(s_chunk[pos])) {
+            ++pos;
+            continue;
+        }
+        if (s_chunk[pos] < '1' || s_chunk[pos] > '9' || AUDIO_IMPORT_MAX_DELETE_IDS == count) {
+            return 0U;
+        }
+        uint32_t id = 0U;
+        do {
+            const uint32_t digit = (uint32_t)(s_chunk[pos++] - '0');
+            if (id > (UINT32_MAX - digit) / 10U) {
+                return 0U;
+            }
+            id = id * 10U + digit;
+        } while (pos < size && s_chunk[pos] >= '0' && s_chunk[pos] <= '9');
+        if (pos < size && 0U == audio_import_delete_separator(s_chunk[pos])) {
+            return 0U;
+        }
+        for (uint32_t i = 0U; i < count; ++i) {
+            if (id == s_delete_ids[i]) {
+                return 0U;
+            }
+        }
+        s_delete_ids[count++] = id;
+    }
+    s_delete_count = count;
+    return 0U != count;
+}
+
+static void audio_import_delete_list_step(void) {
+    const TCHAR   path[]   = {s_drive[0U], ':', '/', 'M', 'P', '3', 'D',
+                              'E',         'L', '.', 'T', 'X', 'T', 0U};
+    const FRESULT open_ret = f_open(&s_file, path, FA_READ);
+    if (FR_NO_FILE == open_ret) {
+        s_state = AUDIO_IMPORT_CONFIG;
+        return;
+    }
+    s_delete_result = AUDIO_IMPORT_RESULT_FAILED;
+    if (FR_OK != open_ret) {
+        plat_log_e("AUDIO_DELETE cannot open MP3DEL.TXT: ret=%u", (unsigned int)open_ret);
+        audio_import_complete("delete list rejected");
+        return;
+    }
+
+    s_file_open             = 1U;
+    const FSIZE_t size      = f_size(&s_file);
+    UINT          got       = 0U;
+    const FRESULT read_ret  = (0U != size && size <= sizeof(s_chunk))
+                                  ? f_read(&s_file, s_chunk, (UINT)size, &got)
+                                  : FR_INVALID_PARAMETER;
+    const FRESULT close_ret = audio_import_source_close();
+    if (FR_OK != read_ret || FR_OK != close_ret || got != size ||
+        0U == audio_import_delete_list_parse(got)) {
+        plat_log_e("AUDIO_DELETE invalid MP3DEL.TXT: no files deleted (read=%u close=%u)",
+                   (unsigned int)read_ret, (unsigned int)close_ret);
+        audio_import_complete("delete list rejected");
+        return;
+    }
+    if (0U != s_format_requested) {
+        s_state = AUDIO_IMPORT_FORMAT;
+        plat_log_i("AUDIO_DELETE FORMAT: rebuilding LittleFS before import");
+    } else {
+        s_state = AUDIO_IMPORT_DELETE;
+        plat_log_i("AUDIO_DELETE accepted: ids=%lu; deleting before import",
+                   (unsigned long)s_delete_count);
+    }
+}
+
+static void audio_import_format_step(void) {
+    if (0U == s_lock.pf_lock(0U)) {
+        return;
+    }
+    const storage_filesystem_service_ret_t ret = storage_filesystem_service_format();
+    s_lock.pf_unlock();
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
+        plat_log_e("AUDIO_DELETE FORMAT failed: ret=%u", (unsigned int)ret);
+        audio_import_complete("format failed");
+        return;
+    }
+
+    s_delete_result = AUDIO_IMPORT_RESULT_OK;
+    s_state         = AUDIO_IMPORT_CONFIG;
+    plat_log_i("AUDIO_DELETE FORMAT complete: LittleFS ready");
+}
+
+static void audio_import_delete_step(void) {
+    if (s_delete_index >= s_delete_count) {
+        audio_import_complete("invalid delete state");
+        return;
+    }
+    const uint32_t id     = s_delete_ids[s_delete_index];
+    const int      length = snprintf(s_destination, sizeof(s_destination),
+                                     AUDIO_LIBRARY_TRACK_PATH_FORMAT, (unsigned long)id);
+    if (length < 0 || (size_t)length >= sizeof(s_destination)) {
+        audio_import_complete("invalid delete path");
+        return;
+    }
+    if (0U == s_lock.pf_lock(0U)) {
+        return;
+    }
+    const storage_filesystem_service_ret_t ret = storage_filesystem_service_file_remove(
+        s_destination);
+    s_lock.pf_unlock();
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret ||
+        STORAGE_FILESYSTEM_SERVICE_RET_NOT_FOUND == ret) {
+        ++s_delete_index;
+        plat_log_i("AUDIO_DELETE id=%lu %s", (unsigned long)id,
+                   (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) ? "removed" : "already absent");
+        if (s_delete_index == s_delete_count) {
+            s_delete_result = AUDIO_IMPORT_RESULT_OK;
+            s_state         = AUDIO_IMPORT_CONFIG;
+        }
+    } else {
+        plat_log_e("AUDIO_DELETE id=%lu stopped: ret=%u completed=%lu/%lu", (unsigned long)id,
+                   (unsigned int)ret, (unsigned long)s_delete_index, (unsigned long)s_delete_count);
+        audio_import_complete("deletion stopped");
+    }
+}
+
 static void audio_import_entry_open(void) {
     s_source_path[0U] = s_drive[0U];
     s_source_path[1U] = ':';
@@ -250,7 +419,7 @@ static void audio_import_entry_open(void) {
     }
     s_file_open        = 1U;
     const FSIZE_t size = f_size(&s_file);
-    if (0U == size || size >= STORAGE_FILESYSTEM_SERVICE_REGION_SIZE_BYTES) {
+    if (0U == size) {
         audio_import_discard("invalid file size", 0U, 0U);
         return;
     }
@@ -263,11 +432,7 @@ static void audio_import_entry_open(void) {
         audio_import_discard("invalid destination", 0U, 0U);
         return;
     }
-    s_file_start_ms    = plat_tick_get_ms();
-    s_last_progress_ms = s_file_start_ms;
     s_state            = AUDIO_IMPORT_OPEN_DESTINATION;
-    plat_log_i("AUDIO_IMPORT copying id=%lu bytes=%lu", (unsigned long)s_id,
-               (unsigned long)s_file_size);
 }
 
 static void audio_import_config_step(void) {
@@ -355,17 +520,34 @@ static void audio_import_open_destination(void) {
     if (0U == s_lock.pf_lock(0U)) {
         return;
     }
-    storage_filesystem_service_ret_t ret = storage_filesystem_service_directory_ensure(
-        AUDIO_LIBRARY_DIRECTORY);
-    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) {
+    /* A reset during a previous import can leave an incomplete temp file behind. */
+    storage_filesystem_service_ret_t ret = storage_filesystem_service_file_remove(
+        AUDIO_IMPORT_TEMP_PATH);
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret ||
+        STORAGE_FILESYSTEM_SERVICE_RET_NOT_FOUND == ret) {
+        ret = storage_filesystem_service_space_get(&s_free_before_copy);
+    }
+    const uint8_t too_large = STORAGE_FILESYSTEM_SERVICE_RET_OK == ret &&
+                              (s_free_before_copy < AUDIO_IMPORT_FREE_MARGIN_BYTES ||
+                               s_file_size > s_free_before_copy - AUDIO_IMPORT_FREE_MARGIN_BYTES);
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret && 0U == too_large) {
+        ret = storage_filesystem_service_directory_ensure(AUDIO_LIBRARY_DIRECTORY);
+    }
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret && 0U == too_large) {
         ret = storage_filesystem_service_stream_open(AUDIO_IMPORT_TEMP_PATH);
     }
     s_lock.pf_unlock();
-    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
+    if (0U != too_large || STORAGE_FILESYSTEM_SERVICE_RET_NO_SPACE == ret) {
+        audio_import_no_space();
+    } else if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
         audio_import_discard("open QSPI temporary file", (unsigned int)ret, 1U);
     } else {
-        s_stream_open = 1U;
+        s_stream_open      = 1U;
+        s_file_start_ms    = plat_tick_get_ms();
+        s_last_progress_ms = s_file_start_ms;
         s_state       = AUDIO_IMPORT_COPY;
+        plat_log_i("AUDIO_IMPORT copying id=%lu bytes=%lu", (unsigned long)s_id,
+                   (unsigned long)s_file_size);
     }
 }
 
@@ -385,8 +567,12 @@ static void audio_import_copy_step(void) {
     const storage_filesystem_service_ret_t
         ret = storage_filesystem_service_stream_write(s_chunk, s_chunk_size);
     s_lock.pf_unlock();
+    if (STORAGE_FILESYSTEM_SERVICE_RET_NO_SPACE == ret) {
+        audio_import_no_space();
+        return;
+    }
     if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
-        audio_import_discard("write QSPI (check free space)", (unsigned int)ret, 1U);
+        audio_import_discard("write QSPI", (unsigned int)ret, 1U);
         return;
     }
     s_remaining -= s_chunk_size;
@@ -427,6 +613,10 @@ static void audio_import_publish(void) {
     }
     s_lock.pf_unlock();
 
+    if (STORAGE_FILESYSTEM_SERVICE_RET_NO_SPACE == ret) {
+        audio_import_no_space();
+        return;
+    }
     if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
         audio_import_discard("publish QSPI file", (unsigned int)ret, 1U);
         return;
@@ -458,6 +648,7 @@ static void audio_import_cleanup_step(void) {
         s_stream_open = 0U;
         if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
             plat_log_w("AUDIO_IMPORT remove temporary file: ret=%u", (unsigned int)ret);
+            s_stop_after_discard = 1U;
         }
     }
 
@@ -553,12 +744,17 @@ uint8_t audio_import_app_request(const qspi_access_t           *p_lock,
     s_lock           = *p_lock;
     pf_save_config   = pf_config_save;
     s_config_result  = AUDIO_IMPORT_RESULT_NOT_FOUND;
+    s_delete_result  = AUDIO_IMPORT_RESULT_NOT_FOUND;
+    s_delete_count   = 0U;
+    s_delete_index   = 0U;
+    s_format_requested = 0U;
+    s_no_space       = 0U;
     s_imported       = 0U;
     s_conflicts      = 0U;
     s_failed         = 0U;
     s_id_count       = 0U;
     s_id             = 0U;
-    s_state          = AUDIO_IMPORT_CONFIG;
+    s_state          = AUDIO_IMPORT_DELETE_LIST;
     s_batch_start_ms = plat_tick_get_ms();
     plat_log_i("AUDIO_IMPORT mounting %s: chunk=%u bytes", s_media.p_name,
                AUDIO_IMPORT_CHUNK_BYTES);
@@ -588,7 +784,10 @@ audio_import_batch_result_t audio_import_app_result(void) {
     } else if (0U != s_imported) {
         mp3 = AUDIO_IMPORT_RESULT_OK;
     }
-    return (audio_import_batch_result_t){.config = s_config_result, .mp3 = mp3};
+    return (audio_import_batch_result_t){.config       = s_config_result,
+                                         .mp3          = mp3,
+                                         .deletion     = s_delete_result,
+                                         .mp3_no_space = s_no_space};
 }
 
 void audio_import_app_poll(void) {
@@ -600,6 +799,15 @@ void audio_import_app_poll(void) {
         audio_import_discard("source removed", 0U, 1U);
     }
     switch (s_state) {
+        case AUDIO_IMPORT_DELETE_LIST:
+            audio_import_delete_list_step();
+            break;
+        case AUDIO_IMPORT_FORMAT:
+            audio_import_format_step();
+            break;
+        case AUDIO_IMPORT_DELETE:
+            audio_import_delete_step();
+            break;
         case AUDIO_IMPORT_CONFIG:
             audio_import_config_step();
             break;

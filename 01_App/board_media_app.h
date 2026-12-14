@@ -35,6 +35,9 @@ extern "C" {
 #define BOARD_MEDIA_EVENT_CONFIG_FAILED (1UL << 7U)
 #define BOARD_MEDIA_EVENT_MP3_OK        (1UL << 8U)
 #define BOARD_MEDIA_EVENT_MP3_FAILED    (1UL << 9U)
+#define BOARD_MEDIA_EVENT_MP3_NO_SPACE  (1UL << 10U)
+#define BOARD_MEDIA_EVENT_DELETE_OK     (1UL << 11U)
+#define BOARD_MEDIA_EVENT_DELETE_FAILED (1UL << 12U)
 
 /* typedef --------------------------------------------------------------------------------------*/
 typedef struct BOARD_MEDIA_UPGRADE_PORT_T {

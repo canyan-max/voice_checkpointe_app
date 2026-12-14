@@ -89,9 +89,7 @@ static void remote_command_handle(uint32_t now_ms)
                                                    now_ms);
         if(PLATFORM_ERR_OK == result)
         {
-            plat_log_i("4G configuration execution started, ID=%.*s",
-                       (int)remote_active_command.size,
-                       (const char *)remote_active_command.data);
+            plat_log_i("4G configuration execution started");
         }
         else
         {
@@ -226,30 +224,15 @@ static void remote_progress_report(remote_modem_stage_t         *p_stage,
         }
         if(REMOTE_MODEM_STAGE_NORMAL == *p_stage)
         {
-            const remote_modem_identity_t *identity = &remote_service.status
-                                                           .identity;
-            if (0U == remote_modem_service_data_ready(&remote_service.status)) {
-                plat_log_i("4G startup read complete; awaiting registration via RS485 CFG");
-            } else {
-                plat_log_i("4G startup read complete; data enabled, identity=0x%02X",
-                           (unsigned int)identity->valid_mask);
-            }
-            if(0U != (identity->valid_mask & REMOTE_MODEM_IDENTITY_IMEI))
-            {
-                plat_log_i("4G RAM IMEI=%s", identity->imei);
-            }
-            if(0U != (identity->valid_mask & REMOTE_MODEM_IDENTITY_ICCID))
-            {
-                plat_log_i("4G RAM ICCID=%s", identity->iccid);
-            }
-            if(0U != (identity->valid_mask & REMOTE_MODEM_IDENTITY_IMSI))
-            {
-                plat_log_i("4G RAM IMSI=%s", identity->imsi);
-            }
-            if(0U != (identity->valid_mask & REMOTE_MODEM_IDENTITY_ID))
-            {
-                plat_log_i("4G RAM ID=%s", identity->id);
-            }
+            const uint8_t valid_mask = remote_service.status.identity.valid_mask;
+            const uint8_t data_ready = remote_modem_service_data_ready(&remote_service.status);
+            plat_log_i("4G startup_read_complete state=%s imei_read=%u iccid_read=%u "
+                       "imsi_read=%u access_id_read=%u",
+                       (0U != data_ready) ? "data_ready" : "awaiting_rs485_cfg",
+                       (unsigned int)(0U != (valid_mask & REMOTE_MODEM_IDENTITY_IMEI)),
+                       (unsigned int)(0U != (valid_mask & REMOTE_MODEM_IDENTITY_ICCID)),
+                       (unsigned int)(0U != (valid_mask & REMOTE_MODEM_IDENTITY_IMSI)),
+                       (unsigned int)(0U != (valid_mask & REMOTE_MODEM_IDENTITY_ID)));
         }
     }
     if(*p_config_result != remote_service.status.config_result)

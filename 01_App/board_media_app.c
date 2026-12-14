@@ -97,6 +97,14 @@ static uint8_t board_media_upgrade_active(void) {
 static uint32_t board_media_import_result_events(void) {
     const audio_import_batch_result_t batch  = audio_import_app_result();
     uint32_t                          result = BOARD_MEDIA_EVENT_IMPORT_DONE;
+    if (AUDIO_IMPORT_RESULT_OK == batch.deletion &&
+        AUDIO_IMPORT_RESULT_NOT_FOUND == batch.config &&
+        AUDIO_IMPORT_RESULT_NOT_FOUND == batch.mp3) {
+        return result | BOARD_MEDIA_EVENT_DELETE_OK;
+    }
+    if (AUDIO_IMPORT_RESULT_FAILED == batch.deletion) {
+        return result | BOARD_MEDIA_EVENT_DELETE_FAILED;
+    }
     if (AUDIO_IMPORT_RESULT_OK == batch.config) {
         result |= BOARD_MEDIA_EVENT_CONFIG_OK;
     } else if (AUDIO_IMPORT_RESULT_FAILED == batch.config) {
@@ -106,6 +114,9 @@ static uint32_t board_media_import_result_events(void) {
         result |= BOARD_MEDIA_EVENT_MP3_OK;
     } else if (AUDIO_IMPORT_RESULT_FAILED == batch.mp3) {
         result |= BOARD_MEDIA_EVENT_MP3_FAILED;
+    }
+    if (0U != batch.mp3_no_space) {
+        result |= BOARD_MEDIA_EVENT_MP3_NO_SPACE;
     }
     return result;
 }
@@ -314,20 +325,51 @@ static void board_media_feedback_poll(board_media_menu_t *p_menu, uint32_t now_m
                                                      0xBCU, 0xC8U, 0xEBU, 0xB3U, 0xC9U, 0xB9U,
                                                      0xA6U, 0xA1U, 0xA3U};
 
-    /* Rows are config, columns are MP3: absent, saved, failed. */
+    /* 存储空间不足，部分音频未导入。 */
+    static const uint8_t s_mp3_no_space[] = {0xB4U, 0xE6U, 0xB4U, 0xA2U, 0xBFU, 0xD5U, 0xBCU, 0xE4U,
+                                             0xB2U, 0xBBU, 0xD7U, 0xE3U, 0xA3U, 0xACU, 0xB2U, 0xBFU,
+                                             0xB7U, 0xD6U, 0xD2U, 0xF4U, 0xC6U, 0xB5U, 0xCEU, 0xB4U,
+                                             0xB5U, 0xBCU, 0xC8U, 0xEBU, 0xA1U, 0xA3U};
+    /* 配置导入成功，重启后生效。存储空间不足，部分音频未导入。 */
+    static const uint8_t s_config_ok_mp3_no_space[] =
+        {0xC5U, 0xE4U, 0xD6U, 0xC3U, 0xB5U, 0xBCU, 0xC8U, 0xEBU, 0xB3U, 0xC9U, 0xB9U, 0xA6U,
+         0xA3U, 0xACU, 0xD6U, 0xD8U, 0xC6U, 0xF4U, 0xBAU, 0xF3U, 0xC9U, 0xFAU, 0xD0U, 0xA7U,
+         0xA1U, 0xA3U, 0xB4U, 0xE6U, 0xB4U, 0xA2U, 0xBFU, 0xD5U, 0xBCU, 0xE4U, 0xB2U, 0xBBU,
+         0xD7U, 0xE3U, 0xA3U, 0xACU, 0xB2U, 0xBFU, 0xB7U, 0xD6U, 0xD2U, 0xF4U, 0xC6U, 0xB5U,
+         0xCEU, 0xB4U, 0xB5U, 0xBCU, 0xC8U, 0xEBU, 0xA1U, 0xA3U};
+    /* 配置导入失败。存储空间不足，部分音频未导入。 */
+    static const uint8_t s_config_failed_mp3_no_space[] = {0xC5U, 0xE4U, 0xD6U, 0xC3U, 0xB5U, 0xBCU,
+                                                           0xC8U, 0xEBU, 0xCAU, 0xA7U, 0xB0U, 0xDCU,
+                                                           0xA1U, 0xA3U, 0xB4U, 0xE6U, 0xB4U, 0xA2U,
+                                                           0xBFU, 0xD5U, 0xBCU, 0xE4U, 0xB2U, 0xBBU,
+                                                           0xD7U, 0xE3U, 0xA3U, 0xACU, 0xB2U, 0xBFU,
+                                                           0xB7U, 0xD6U, 0xD2U, 0xF4U, 0xC6U, 0xB5U,
+                                                           0xCEU, 0xB4U, 0xB5U, 0xBCU, 0xC8U, 0xEBU,
+                                                           0xA1U, 0xA3U};
+    /* 删除操作完成。 / 删除操作未完成。 */
+    static const uint8_t s_delete_ok[]     = {0xC9U, 0xBEU, 0xB3U, 0xFDU, 0xB2U, 0xD9U, 0xD7U,
+                                              0xF7U, 0xCDU, 0xEAU, 0xB3U, 0xC9U, 0xA1U, 0xA3U};
+    static const uint8_t s_delete_failed[] = {0xC9U, 0xBEU, 0xB3U, 0xFDU, 0xB2U, 0xD9U,
+                                              0xD7U, 0xF7U, 0xCEU, 0xB4U, 0xCDU, 0xEAU,
+                                              0xB3U, 0xC9U, 0xA1U, 0xA3U};
+
+    /* Rows are config, columns are MP3: absent, saved, failed, insufficient space. */
     static const struct {
         const uint8_t *p_text;
         uint16_t       size;
-    } s_results[3U][3U] = {
+    } s_results[3U][4U] = {
         {{s_empty, sizeof(s_empty)},
          {s_mp3_ok, sizeof(s_mp3_ok)},
-         {s_mp3_failed, sizeof(s_mp3_failed)}},
+         {s_mp3_failed, sizeof(s_mp3_failed)},
+         {s_mp3_no_space, sizeof(s_mp3_no_space)}},
         {{s_config_ok, sizeof(s_config_ok)},
          {s_both_ok, sizeof(s_both_ok)},
-         {s_config_ok_mp3_failed, sizeof(s_config_ok_mp3_failed)}},
+         {s_config_ok_mp3_failed, sizeof(s_config_ok_mp3_failed)},
+         {s_config_ok_mp3_no_space, sizeof(s_config_ok_mp3_no_space)}},
         {{s_config_failed, sizeof(s_config_failed)},
          {s_config_failed_mp3_ok, sizeof(s_config_failed_mp3_ok)},
-         {s_both_failed, sizeof(s_both_failed)}},
+         {s_both_failed, sizeof(s_both_failed)},
+         {s_config_failed_mp3_no_space, sizeof(s_config_failed_mp3_no_space)}},
     };
 
     const uint8_t restart_after_voice = BOARD_MEDIA_FEEDBACK_IMPORT_DONE == p_menu->feedback &&
@@ -366,14 +408,25 @@ static void board_media_feedback_poll(board_media_menu_t *p_menu, uint32_t now_m
             break;
         case BOARD_MEDIA_FEEDBACK_IMPORT_DONE: {
             const uint32_t events = p_menu->feedback_events;
-            const uint8_t  config = (0U != (events & BOARD_MEDIA_EVENT_CONFIG_FAILED)) ? 2U
-                                    : (0U != (events & BOARD_MEDIA_EVENT_CONFIG_OK))   ? 1U
-                                                                                       : 0U;
-            const uint8_t  mp3    = (0U != (events & BOARD_MEDIA_EVENT_MP3_FAILED)) ? 2U
-                                    : (0U != (events & BOARD_MEDIA_EVENT_MP3_OK))   ? 1U
-                                                                                    : 0U;
-            p_text                = s_results[config][mp3].p_text;
-            size                  = s_results[config][mp3].size;
+            if (0U != (events & BOARD_MEDIA_EVENT_DELETE_OK)) {
+                p_text = s_delete_ok;
+                size   = sizeof(s_delete_ok);
+                break;
+            }
+            if (0U != (events & BOARD_MEDIA_EVENT_DELETE_FAILED)) {
+                p_text = s_delete_failed;
+                size   = sizeof(s_delete_failed);
+                break;
+            }
+            const uint8_t config = (0U != (events & BOARD_MEDIA_EVENT_CONFIG_FAILED)) ? 2U
+                                   : (0U != (events & BOARD_MEDIA_EVENT_CONFIG_OK))   ? 1U
+                                                                                      : 0U;
+            const uint8_t mp3    = (0U != (events & BOARD_MEDIA_EVENT_MP3_NO_SPACE)) ? 3U
+                                   : (0U != (events & BOARD_MEDIA_EVENT_MP3_FAILED)) ? 2U
+                                   : (0U != (events & BOARD_MEDIA_EVENT_MP3_OK))     ? 1U
+                                                                                     : 0U;
+            p_text               = s_results[config][mp3].p_text;
+            size                 = s_results[config][mp3].size;
             break;
         }
         case BOARD_MEDIA_FEEDBACK_IMPORT_FAILED:

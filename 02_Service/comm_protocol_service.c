@@ -175,7 +175,7 @@ static void comm_handle_request(comm_protocol_service_t          *p_service,
                    (unsigned int)new_id);
     }
 
-    plat_log_i("COMM reply sent: id=%02X cmd=%02X data=%02X", (unsigned int)p_request->id,
+    plat_log_d("COMM reply sent: id=%02X cmd=%02X data=%02X", (unsigned int)p_request->id,
                (unsigned int)p_request->command, (unsigned int)status);
 }
 
@@ -228,7 +228,7 @@ void comm_protocol_service_feed(comm_protocol_service_t *p_service,
         switch (proto_rx_feed(&p_service->rx, p_data[i], &frame)) {
             case PROTO_RX_CHECKPOINT_FRAME:
                 comm_handle_request(p_service, &frame.checkpoint, 1U);
-                plat_log_i("COMM RX valid: id=%02X cmd=%02X len=%u checksum=OK",
+                plat_log_d("COMM RX valid: id=%02X cmd=%02X len=%u checksum=OK",
                            (unsigned int)frame.checkpoint.id,
                            (unsigned int)frame.checkpoint.command,
                            (unsigned int)frame.checkpoint.length);

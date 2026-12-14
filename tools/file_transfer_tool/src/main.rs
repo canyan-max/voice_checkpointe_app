@@ -20,6 +20,21 @@ const VCP2_HEADER: u32 = 112;
 const MAX_IMAGE: u32 = 0x080f_f800 - 0x0800_8000;
 const LINK_TIMEOUT: Duration = Duration::from_secs(60);
 
+const HELP: &str = r#"文件传输串口工具：通过平台虚拟串口发送签名固件。
+
+用法：
+  file_transfer_tool.exe                         进入交互模式，默认波特率 9600
+  file_transfer_tool.exe list                    列出可用串口
+  file_transfer_tool.exe send <串口> <波特率> <文件路径>
+  file_transfer_tool.exe --help                  显示帮助（也可以用 -h）
+
+示例：
+  .\file_transfer_tool.exe send COM15 9600 UPDATE.BIN
+  .\file_transfer_tool.exe send COM15 9600 "D:/firmware files/UPDATE.BIN"
+
+文件须由 firmware_packer 签名生成（VCP2 APP 镜像）。
+开始前请暂停占用同一串口的轮询。进度到 100% 后，仍需等板端返回验包成功。"#;
+
 type AnyResult<T> = Result<T, Box<dyn Error>>;
 
 fn crc16(bytes: &[u8]) -> u16 {
@@ -296,12 +311,10 @@ fn run(args: &[String]) -> AnyResult<()> {
         [cmd] if cmd == "list" => list_ports(),
         [cmd, port, baud, path] if cmd == "send" => send(port, baud.parse()?, Path::new(path)),
         [cmd] if cmd == "--help" || cmd == "-h" => {
-            println!(
-                "file_transfer_tool list\nfile_transfer_tool send COM14 9600 UPDATE.BIN\nRun without arguments for interactive mode."
-            );
+            println!("{HELP}");
             Ok(())
         }
-        _ => Err("usage: file_transfer_tool [list | send <port> <baud> <UPDATE.BIN>]".into()),
+        _ => Err("参数不正确，请用 --help 查看用法".into()),
     }
 }
 
