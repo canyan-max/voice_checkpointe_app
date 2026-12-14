@@ -773,16 +773,6 @@
               <FilePath>..\..\01_App\firmware_upgrade_app.c</FilePath>
             </File>
             <File>
-              <FileName>firmware_upgrade_app.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\01_App\firmware_upgrade_app.h</FilePath>
-            </File>
-            <File>
-              <FileName>comm_app.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\01_App\comm_app.h</FilePath>
-            </File>
-            <File>
               <FileName>audio_playback_app.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\01_App\audio_playback_app.c</FilePath>
@@ -796,11 +786,6 @@
               <FileName>board_media_app.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\01_App\board_media_app.c</FilePath>
-            </File>
-            <File>
-              <FileName>board_media_app.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\01_App\board_media_app.h</FilePath>
             </File>
             <File>
               <FileName>remote_file_app.c</FileName>
@@ -823,16 +808,6 @@
               <FilePath>..\..\01_App\eeprom_slot_bench_app.c</FilePath>
             </File>
             <File>
-              <FileName>board_poll_app.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\01_App\board_poll_app.h</FilePath>
-            </File>
-            <File>
-              <FileName>audio_playback_app.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\01_App\audio_playback_app.h</FilePath>
-            </File>
-            <File>
               <FileName>led_indicator_app.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\01_App\led_indicator_app.c</FilePath>
@@ -843,24 +818,9 @@
               <FilePath>..\..\01_App\sd_card_presence_app.c</FilePath>
             </File>
             <File>
-              <FileName>sd_card_presence_app.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\01_App\sd_card_presence_app.h</FilePath>
-            </File>
-            <File>
-              <FileName>led_indicator_app.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\01_App\led_indicator_app.h</FilePath>
-            </File>
-            <File>
               <FileName>hub_display_app.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\01_App\hub_display_app.c</FilePath>
-            </File>
-            <File>
-              <FileName>hub_display_app.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\01_App\hub_display_app.h</FilePath>
             </File>
             <File>
               <FileName>voice_presentation_app.c</FileName>
@@ -868,19 +828,9 @@
               <FilePath>..\..\01_App\voice_presentation_app.c</FilePath>
             </File>
             <File>
-              <FileName>voice_presentation_app.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\01_App\voice_presentation_app.h</FilePath>
-            </File>
-            <File>
               <FileName>remote_modem_app.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\01_App\remote_modem_app.c</FilePath>
-            </File>
-            <File>
-              <FileName>remote_modem_app.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\01_App\remote_modem_app.h</FilePath>
             </File>
           </Files>
         </Group>
@@ -893,19 +843,9 @@
               <FilePath>..\..\02_Service\comm_protocol_service.c</FilePath>
             </File>
             <File>
-              <FileName>comm_protocol_service.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\02_Service\comm_protocol_service.h</FilePath>
-            </File>
-            <File>
               <FileName>energy_register_service.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\02_Service\energy_register_service.c</FilePath>
-            </File>
-            <File>
-              <FileName>energy_register_service.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\02_Service\energy_register_service.h</FilePath>
             </File>
             <File>
               <FileName>camera_power_service.c</FileName>
@@ -913,29 +853,9 @@
               <FilePath>..\..\02_Service\camera_power_service.c</FilePath>
             </File>
             <File>
-              <FileName>camera_power_service.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\02_Service\camera_power_service.h</FilePath>
-            </File>
-            <File>
               <FileName>analog_input_service.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\02_Service\analog_input_service.c</FilePath>
-            </File>
-            <File>
-              <FileName>analog_input_service.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\02_Service\analog_input_service.h</FilePath>
-            </File>
-            <File>
-              <FileName>audio_data_source.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\02_Service\audio_data_source.h</FilePath>
-            </File>
-            <File>
-              <FileName>audio_pcm_block.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\02_Service\audio_pcm_block.h</FilePath>
             </File>
             <File>
               <FileName>checkpoint_config.c</FileName>
@@ -963,11 +883,6 @@
               <FilePath>..\..\02_Service\pir_trigger_service.c</FilePath>
             </File>
             <File>
-              <FileName>alarm_output_service.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\02_Service\alarm_output_service.h</FilePath>
-            </File>
-            <File>
               <FileName>led_indicator_service.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\02_Service\led_indicator_service.c</FilePath>
@@ -983,19 +898,9 @@
               <FilePath>..\..\02_Service\eeprom_slot_service.c</FilePath>
             </File>
             <File>
-              <FileName>checkpoint_config.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\02_Service\checkpoint_config.h</FilePath>
-            </File>
-            <File>
               <FileName>audio_player_service.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\02_Service\audio_player_service.c</FilePath>
-            </File>
-            <File>
-              <FileName>audio_player_service.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\02_Service\audio_player_service.h</FilePath>
             </File>
             <File>
               <FileName>audio_volume_service.c</FileName>
@@ -1008,24 +913,9 @@
               <FilePath>..\..\02_Service\sd_card_presence_service.c</FilePath>
             </File>
             <File>
-              <FileName>sd_card_presence_service.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\02_Service\sd_card_presence_service.h</FilePath>
-            </File>
-            <File>
-              <FileName>audio_volume_service.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\02_Service\audio_volume_service.h</FilePath>
-            </File>
-            <File>
               <FileName>mp3_decoder_service.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\02_Service\mp3_decoder_service.c</FilePath>
-            </File>
-            <File>
-              <FileName>mp3_decoder_service.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\02_Service\mp3_decoder_service.h</FilePath>
             </File>
             <File>
               <FileName>hub_display_service.c</FileName>
@@ -1033,29 +923,14 @@
               <FilePath>..\..\02_Service\hub_display_service.c</FilePath>
             </File>
             <File>
-              <FileName>hub_display_service.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\02_Service\hub_display_service.h</FilePath>
-            </File>
-            <File>
               <FileName>storage_filesystem_service.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\02_Service\storage_filesystem_service.c</FilePath>
             </File>
             <File>
-              <FileName>storage_filesystem_service.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\02_Service\storage_filesystem_service.h</FilePath>
-            </File>
-            <File>
               <FileName>remote_modem_service.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\02_Service\remote_modem_service.c</FilePath>
-            </File>
-            <File>
-              <FileName>remote_modem_service.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\02_Service\remote_modem_service.h</FilePath>
             </File>
           </Files>
         </Group>
@@ -1413,19 +1288,9 @@
           <GroupName>06_Component/Protocol</GroupName>
           <Files>
             <File>
-              <FileName>proto_checkpoint.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\06_Component\Protocol\proto_checkpoint.h</FilePath>
-            </File>
-            <File>
               <FileName>proto_checkpoint.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\06_Component\Protocol\proto_checkpoint.c</FilePath>
-            </File>
-            <File>
-              <FileName>proto_config.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\06_Component\Protocol\proto_config.h</FilePath>
             </File>
             <File>
               <FileName>proto_config.c</FileName>
@@ -1433,19 +1298,9 @@
               <FilePath>..\..\06_Component\Protocol\proto_config.c</FilePath>
             </File>
             <File>
-              <FileName>proto_rx.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\06_Component\Protocol\proto_rx.h</FilePath>
-            </File>
-            <File>
               <FileName>proto_rx.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\06_Component\Protocol\proto_rx.c</FilePath>
-            </File>
-            <File>
-              <FileName>proto_modbus.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\..\06_Component\Protocol\proto_modbus.h</FilePath>
             </File>
             <File>
               <FileName>proto_modbus.c</FileName>
