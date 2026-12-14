@@ -10,10 +10,10 @@
 /* includes -------------------------------------------------------------------------------------*/
 #include <string.h>
 #include "eeprom_slot_service.h"
+#include "board_eeprom_layout.h"
 #include "bsp_eeprom.h"
 
 /* define   -------------------------------------------------------------------------------------*/
-#define SLOT_CAPACITY_BYTES (32768U)
 #define SLOT_TRANSFER_MS (50U)
 #define SLOT_META_OFFSET (8U)
 #define SLOT_META_BYTES (16U)
@@ -39,7 +39,7 @@ static const uint8_t s_version[]                 = {'E', '2', 'P', '1'};
 /* private  functions  --------------------------------------------------------------------------*/
 static uint8_t slot_store_valid(const eeprom_slot_store_t *p_store) {
     return NULL != p_store && 0U == (p_store->base % EEPROM_SLOT_REGION_BYTES) &&
-           p_store->base <= (SLOT_CAPACITY_BYTES - 2U * EEPROM_SLOT_REGION_BYTES);
+           p_store->base <= (BOARD_EEPROM_CAPACITY_BYTES - 2U * EEPROM_SLOT_REGION_BYTES);
 }
 
 static uint16_t slot_address(const eeprom_slot_store_t *p_store, uint8_t index) {

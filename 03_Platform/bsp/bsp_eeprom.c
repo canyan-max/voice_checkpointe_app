@@ -9,6 +9,7 @@
 
 /* includes -------------------------------------------------------------------------------------*/
 #include "bsp_eeprom.h"
+#include "board_eeprom_layout.h"
 #include "board_resources.h"
 #include "ht24c256.h"
 #include "plat_i2c.h"
@@ -18,6 +19,8 @@
 /* typedef --------------------------------------------------------------------------------------*/
 
 /* variables ------------------------------------------------------------------------------------*/
+_Static_assert(BOARD_EEPROM_CAPACITY_BYTES == HT24C256_CAPACITY_BYTES,
+               "Board EEPROM capacity must match the chip");
 
 /* private  functions  --------------------------------------------------------------------------*/
 static ht24c256_ret_t bsp_eeprom_from_platform(platform_err_t ret) {

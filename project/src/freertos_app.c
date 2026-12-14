@@ -41,7 +41,6 @@
 /* add user code begin private define */
 #define START_MODEM_ENABLED                 (1U) /* Disable AT traffic for power measurements. */
 #define START_EEPROM_SLOT_BENCH             (0U) /* 1=half, 2=recover, 3=verify. */
-#define START_EEPROM_SELF_TEST              (0U) /* Bench test alongside the board poll task. */
 
 /* add user code end private define */
 
@@ -334,12 +333,6 @@ void start_or_test_f(void *pvParameters)
 
   plat_log_i("Startup complete: stack_free=%lu words",
              (unsigned long)uxTaskGetStackHighWaterMark(NULL));
-#if START_EEPROM_SELF_TEST
-  if (PLATFORM_ERR_OK == i2c_ret)
-  {
-    board_poll_app_eeprom_self_test();
-  }
-#endif
   start_test_tasks_handle = NULL;
   vTaskDelete(NULL);
 

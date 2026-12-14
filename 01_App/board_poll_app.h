@@ -14,7 +14,6 @@
 /* includes -------------------------------------------------------------------------------------*/
 #include <stdint.h>
 #include <stddef.h>
-#include "plat_error.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,14 +25,6 @@ extern "C" {
 /* variables ------------------------------------------------------------------------------------*/
 
 /* function  ------------------------------------------------------------------------------------*/
-/* Bench test only: call from startup after the bus, volume and board poll are ready. */
-void board_poll_app_eeprom_self_test(void);
-/* Prepare board volume before audio startup. Call only from startup. */
-void board_poll_app_prepare(uint8_t volume_level);
-/* Both COMM and the keys use the same serialized volume instance. */
-platform_err_t board_poll_app_volume_set(uint8_t level);
-platform_err_t board_poll_app_volume_get(uint8_t *p_level);
-
 /* Startup only, after preparing volume and starting the media App. */
 uint8_t board_poll_app_start(void (*pf_pir_poll)(uint32_t now_ms));
 

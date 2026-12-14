@@ -7,6 +7,7 @@
  */
 
 #include <stddef.h>
+#include <string.h>
 #include "audio_volume_service.h"
 #include "bsp_audio_volume.h"
 
@@ -104,4 +105,34 @@ platform_err_t audio_volume_service_level_get(const audio_volume_service_t *p_se
 
     *p_level = p_service->level;
     return PLATFORM_ERR_OK;
+}
+
+uint16_t audio_volume_service_prompt_gbk(uint8_t level, uint8_t *p_text, uint16_t capacity) {
+    static const uint8_t s_prefix[]     = {0xD2U, 0xF4U, 0xC1U, 0xBFU}; /* 音量 */
+    static const uint8_t s_digits[][2U] = {
+        {0xC1U, 0xE3U}, {0xD2U, 0xBBU}, {0xB6U, 0xFEU}, {0xC8U, 0xFDU}, {0xCBU, 0xC4U},
+        {0xCEU, 0xE5U}, {0xC1U, 0xF9U}, {0xC6U, 0xDFU}, {0xB0U, 0xCBU}, {0xBEU, 0xC5U},
+    };
+    if (NULL == p_text || level > AUDIO_VOLUME_SERVICE_LEVEL_MAX ||
+        capacity < AUDIO_VOLUME_SERVICE_PROMPT_MAX_BYTES) {
+        return 0U;
+    }
+
+    memcpy(p_text, s_prefix, sizeof(s_prefix));
+    uint16_t      size = sizeof(s_prefix);
+    const uint8_t tens = level / 10U;
+    const uint8_t ones = level % 10U;
+    if (tens > 1U) {
+        p_text[size++] = s_digits[tens][0U];
+        p_text[size++] = s_digits[tens][1U];
+    }
+    if (0U != tens) {
+        p_text[size++] = 0xCAU; /* 十 */
+        p_text[size++] = 0xAEU;
+    }
+    if ((0U == tens) || (0U != ones)) {
+        p_text[size++] = s_digits[ones][0U];
+        p_text[size++] = s_digits[ones][1U];
+    }
+    return size;
 }

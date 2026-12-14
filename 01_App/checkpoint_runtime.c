@@ -13,8 +13,9 @@
 #include "task.h"
 #include "checkpoint_runtime.h"
 #include "audio_playback_app.h"
-#include "board_poll_app.h"
+#include "audio_volume_app.h"
 #include "checkpoint_persist_app.h"
+#include "pir_trigger_service.h"
 #include "storage_filesystem_service.h"
 #include "plat_log.h"
 #include "plat_sys.h"
@@ -25,15 +26,12 @@
 /* define   -------------------------------------------------------------------------------------*/
 #define CHECKPOINT_FLASH_TIMEOUT_MS         (100U)
 #define CHECKPOINT_SAVE_QUIET_MS            (250U)
-#define CHECKPOINT_PIR_MIN_INTERVAL_MS      (2000U)
 
 /* typedef --------------------------------------------------------------------------------------*/
 
 typedef struct CHECKPOINT_PIR_SNAPSHOT_T {
     checkpoint_item_config_t item;
-    uint32_t                 enable_epoch;
-    uint32_t                 enable_edge;
-    uint8_t                  enabled;
+    pir_trigger_snapshot_t   trigger;
     uint8_t                  item_number;
     uint8_t                  voice_repeat;
     uint8_t                  display_cycles;
@@ -50,11 +48,8 @@ static uint32_t             s_checkpoint_save_since_ms;
 static checkpoint_pir_snapshot_t        s_pir_slots[3U];
 static const checkpoint_pir_snapshot_t *p_pir_published = &s_pir_slots[0U];
 static const checkpoint_pir_snapshot_t *p_pir_borrowed;
-static uint32_t                         s_pir_enable_epoch;
 static uint32_t (*pf_pir_edge_count)(void);
 static uint32_t s_pir_edge_consumed;
-static uint32_t s_pir_last_accepted_ms;
-static uint8_t  s_pir_edge_accepted;
 
 /* private functions  --------------------------------------------------------------------------*/
 _Static_assert(PROTO_CHECKPOINT_DISPLAY_TEXT_MAX_BYTES == CHECKPOINT_CONFIG_DISPLAY_TEXT_MAX_BYTES,
@@ -92,7 +87,7 @@ static void checkpoint_pir_publish(const checkpoint_config_t *p_config) {
         return;
     }
 
-    p_next->enabled                = p_config->pir_enabled;
+    p_next->trigger.enabled        = p_config->pir_enabled;
     p_next->item_number            = p_config->pir_item_number;
     p_next->item.voice_text_size   = 0U;
     p_next->item.display_text_size = 0U;
@@ -107,11 +102,11 @@ static void checkpoint_pir_publish(const checkpoint_config_t *p_config) {
     }
 
     taskENTER_CRITICAL();
-    p_next->enable_epoch = p_pir_published->enable_epoch;
-    p_next->enable_edge  = p_pir_published->enable_edge;
-    if (0U == p_pir_published->enabled && 0U != p_next->enabled) {
-        p_next->enable_epoch++;
-        p_next->enable_edge = pf_pir_edge_count();
+    p_next->trigger.enable_epoch = p_pir_published->trigger.enable_epoch;
+    p_next->trigger.enable_edge  = p_pir_published->trigger.enable_edge;
+    if (0U == p_pir_published->trigger.enabled && 0U != p_next->trigger.enabled) {
+        p_next->trigger.enable_epoch++;
+        p_next->trigger.enable_edge = pf_pir_edge_count();
     }
     p_pir_published = p_next;
     taskEXIT_CRITICAL();
@@ -137,7 +132,7 @@ static void checkpoint_comm_config_poll(void) {
     checkpoint_config_t *p_config     = &s_checkpoint_config;
     uint8_t              volume_level = 0U;
     if ((0U != s_checkpoint_storage_ready) &&
-        (PLATFORM_ERR_OK == board_poll_app_volume_get(&volume_level)) &&
+        (PLATFORM_ERR_OK == audio_volume_app_get(&volume_level)) &&
         (p_config->volume_level != volume_level)) {
         p_config->volume_level = volume_level;
         (void)checkpoint_config_mark_changed(PLATFORM_ERR_OK);
@@ -257,7 +252,7 @@ checkpoint_comm_setting_get(void *p_context, uint8_t command, uint8_t *p_value) 
             *p_value = p_config->led_mode;
             break;
         case PROTO_CHECKPOINT_VOLUME:
-            return board_poll_app_volume_get(p_value);
+            return audio_volume_app_get(p_value);
         case PROTO_CHECKPOINT_FEATURES:
             *p_value = p_config->features;
             break;
@@ -279,7 +274,7 @@ checkpoint_comm_output_setting_set(void *p_context, uint8_t command, uint8_t val
             ret = checkpoint_config_led_mode_set(p_config, value);
             break;
         case PROTO_CHECKPOINT_VOLUME:
-            ret = board_poll_app_volume_set(value);
+            ret = audio_volume_app_set(value);
             if (PLATFORM_ERR_OK == ret) {
                 p_config->volume_level = value;
             }
@@ -297,23 +292,10 @@ checkpoint_comm_output_setting_set(void *p_context, uint8_t command, uint8_t val
     return checkpoint_config_mark_changed(PLATFORM_ERR_OK);
 }
 
-static void checkpoint_pir_handle_edge(const checkpoint_pir_snapshot_t *p_snapshot,
-                                       uint32_t                         edge,
-                                       uint32_t                         now_ms) {
-    if (s_pir_enable_epoch != p_snapshot->enable_epoch) {
-        s_pir_enable_epoch  = p_snapshot->enable_epoch;
-        s_pir_edge_accepted = 0U;
-        if (edge == p_snapshot->enable_edge) {
-            return; /* Do not replay edges recorded before PIR was enabled. */
-        }
-    }
-    if (0U == p_snapshot->enabled ||
-        (0U != s_pir_edge_accepted &&
-         (now_ms - s_pir_last_accepted_ms) < CHECKPOINT_PIR_MIN_INTERVAL_MS)) {
+static void checkpoint_pir_play(const checkpoint_pir_snapshot_t *p_snapshot) {
+    if (NULL == p_snapshot) {
         return;
     }
-    s_pir_last_accepted_ms = now_ms;
-    s_pir_edge_accepted    = 1U;
 
     const checkpoint_voice_item_t item = {
         .p_voice_text      = p_snapshot->item.voice_text,
@@ -344,13 +326,12 @@ uint8_t checkpoint_runtime_init(uint8_t eeprom_ready) {
     if (0U == qspi_mounted) {
         plat_log_w("QSPI filesystem mount failed: ret=%d", (int)ret);
     }
-    s_checkpoint_storage_ready =
-        checkpoint_persist_app_start(&s_checkpoint_config, eeprom_ready, qspi_mounted);
+    s_checkpoint_storage_ready = checkpoint_persist_app_start(&s_checkpoint_config, eeprom_ready);
     return qspi_mounted;
 }
 
 void checkpoint_runtime_apply_startup_settings(void) {
-    board_poll_app_prepare(s_checkpoint_config.volume_level);
+    audio_volume_app_prepare(s_checkpoint_config.volume_level);
     audio_playback_app_outputs_set(s_checkpoint_config.features, s_checkpoint_config.led_mode);
 }
 
@@ -360,7 +341,7 @@ platform_err_t checkpoint_runtime_pir_init(uint32_t (*pf_edge_count)(void)) {
     }
     pf_pir_edge_count = pf_edge_count;
     checkpoint_pir_publish(&s_checkpoint_config);
-    s_pir_enable_epoch  = p_pir_published->enable_epoch;
+    pir_trigger_service_init(p_pir_published->trigger.enable_epoch);
     s_pir_edge_consumed = pf_pir_edge_count();
     return PLATFORM_ERR_OK;
 }
@@ -376,8 +357,10 @@ void checkpoint_runtime_pir_poll(uint32_t now_ms) {
     s_pir_edge_consumed                         = pf_pir_edge_count();
     taskEXIT_CRITICAL();
 
-    /* Playback copies the text before returning. Never replay a rejected request. */
-    checkpoint_pir_handle_edge(p_snapshot, s_pir_edge_consumed, now_ms);
+    if (pir_trigger_service_accept_edge(&p_snapshot->trigger, s_pir_edge_consumed, now_ms)) {
+        /* Playback copies the text before returning. Never replay a rejected request. */
+        checkpoint_pir_play(p_snapshot);
+    }
 
     taskENTER_CRITICAL();
     p_pir_borrowed = NULL;

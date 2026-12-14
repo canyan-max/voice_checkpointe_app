@@ -19,9 +19,7 @@ extern "C" {
 #endif
 
 /* Startup owns p_config until the COMM task starts. Loads and starts the save worker. */
-uint8_t checkpoint_persist_app_start(checkpoint_config_t *p_config,
-                                     uint8_t              eeprom_ready,
-                                     uint8_t              qspi_mounted);
+uint8_t checkpoint_persist_app_start(checkpoint_config_t *p_config, uint8_t eeprom_ready);
 /* Nonblocking handoff: a busy writer leaves the request with the caller. */
 uint8_t checkpoint_persist_app_submit(const checkpoint_config_t *p_config);
 /* Media task; waits for confirmed commit before returning success. */

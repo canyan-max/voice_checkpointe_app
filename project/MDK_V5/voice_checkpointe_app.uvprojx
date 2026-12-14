@@ -728,6 +728,11 @@
               <FilePath>..\..\00_Project_Config\board_storage_layout.h</FilePath>
             </File>
             <File>
+              <FileName>board_eeprom_layout.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\00_Project_Config\board_eeprom_layout.h</FilePath>
+            </File>
+            <File>
               <FileName>board_ota_public_key.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\..\00_Project_Config\board_ota_public_key.h</FilePath>
@@ -806,6 +811,11 @@
               <FileName>board_poll_app.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\01_App\board_poll_app.c</FilePath>
+            </File>
+            <File>
+              <FileName>audio_volume_app.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\01_App\audio_volume_app.c</FilePath>
             </File>
             <File>
               <FileName>eeprom_slot_bench_app.c</FileName>
@@ -943,6 +953,16 @@
               <FilePath>..\..\02_Service\alarm_output_service.c</FilePath>
             </File>
             <File>
+              <FileName>key_input_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\02_Service\key_input_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>pir_trigger_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\02_Service\pir_trigger_service.c</FilePath>
+            </File>
+            <File>
               <FileName>alarm_output_service.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\..\02_Service\alarm_output_service.h</FilePath>
@@ -956,11 +976,6 @@
               <FileName>checkpoint_config_storage.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\02_Service\checkpoint_config_storage.c</FilePath>
-            </File>
-            <File>
-              <FileName>eeprom_self_test_service.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\02_Service\eeprom_self_test_service.c</FilePath>
             </File>
             <File>
               <FileName>eeprom_slot_service.c</FileName>
@@ -1141,6 +1156,11 @@
               <FileName>bsp_sd_card.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\03_Platform\bsp\bsp_sd_card.c</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_key.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\03_Platform\bsp\bsp_key.c</FilePath>
             </File>
             <File>
               <FileName>bsp_sd_card.h</FileName>

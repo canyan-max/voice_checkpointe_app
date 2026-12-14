@@ -18,6 +18,7 @@ extern "C" {
 #define AUDIO_VOLUME_SERVICE_LEVEL_MIN     (0U)
 #define AUDIO_VOLUME_SERVICE_LEVEL_MAX     (31U)
 #define AUDIO_VOLUME_SERVICE_LEVEL_DEFAULT AUDIO_VOLUME_SERVICE_LEVEL_MIN
+#define AUDIO_VOLUME_SERVICE_PROMPT_MAX_BYTES (10U)
 
 typedef struct AUDIO_VOLUME_SERVICE_T {
     uint8_t level;
@@ -36,6 +37,9 @@ platform_err_t audio_volume_service_level_set(audio_volume_service_t *p_service,
                                               uint32_t                timeout_ms);
 platform_err_t audio_volume_service_level_get(const audio_volume_service_t *p_service,
                                               uint8_t                      *p_level);
+
+/* Format the Chinese volume prompt in GBK. Returns the byte count, or 0 on failure. */
+uint16_t audio_volume_service_prompt_gbk(uint8_t level, uint8_t *p_text, uint16_t capacity);
 
 #ifdef __cplusplus
 }

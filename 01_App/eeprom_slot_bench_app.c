@@ -11,18 +11,21 @@
 #include "eeprom_slot_bench_app.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "board_eeprom_layout.h"
 #include "plat_log.h"
 #include "eeprom_slot_service.h"
 
 /* define   -------------------------------------------------------------------------------------*/
-#define SLOT_BENCH_BASE (0x4000U) /* Dedicated test area: 0x4000-0x5FFF. */
 #define SLOT_BENCH_BYTES (2429U)
 #define SLOT_BENCH_HALF (SLOT_BENCH_BYTES / 2U)
 
 /* variables ------------------------------------------------------------------------------------*/
+_Static_assert(0U == (BOARD_EEPROM_SLOT_BENCH_BASE_ADDRESS % EEPROM_SLOT_REGION_BYTES) &&
+                   BOARD_EEPROM_SLOT_BENCH_SIZE_BYTES == 2U * EEPROM_SLOT_REGION_BYTES,
+               "EEPROM bench area requires two aligned slots");
 static void                      slot_bench_wait(uint32_t delay_ms);
 static const eeprom_slot_store_t s_store = {
-    .base          = SLOT_BENCH_BASE,
+    .base          = BOARD_EEPROM_SLOT_BENCH_BASE_ADDRESS,
     .pf_wait_ready = slot_bench_wait,
 };
 /* Owned by the one-shot startup test; one configuration-sized buffer. */

@@ -8,30 +8,40 @@ use std::process::ExitCode;
 
 // Keep the portable CPCF format in sync with 02_Service/checkpoint_config_storage.c.
 const MAGIC: &[u8; 4] = b"CPCF";
-const VERSION_V1: u8 = 1;
-const VERSION_V2: u8 = 2;
+const FORMAT_VERSION: u8 = 2;
 const ITEMS: usize = 3;
 const VOICE_MAX: usize = 400;
-const DISPLAY_MAX_V1: usize = 200;
 const DISPLAY_MAX: usize = 400;
-const HEADER_V1: usize = 10;
-const HEADER_V2: usize = 13;
+const HEADER_SIZE: usize = 13;
 const BODY_OVERHEAD: usize = ITEMS * 4 + 4; // Text lengths and trailing CRC32.
-const MIN_SIZE: usize = HEADER_V1 + BODY_OVERHEAD;
-const MAX_SIZE: usize = HEADER_V2 + BODY_OVERHEAD + ITEMS * (VOICE_MAX + DISPLAY_MAX);
+const MIN_SIZE: usize = HEADER_SIZE + BODY_OVERHEAD;
+const MAX_SIZE: usize = MIN_SIZE + ITEMS * (VOICE_MAX + DISPLAY_MAX);
 const LED_MODE_DEFAULT: u8 = 1;
 const VOLUME_DEFAULT: u8 = 0;
 const FEATURE_MASK: u8 = 0x07; // Display, speaker, and LED.
 const EMPTY_TEXT: &str = "无播报内容";
-const HELP: &str = "用法：
-  checkpoint_config_tool show   checkpoint.cfg
-  checkpoint_config_tool decode checkpoint.cfg [checkpoint.json]
-  checkpoint_config_tool encode checkpoint.json [checkpoint.cfg] [--force]
-  checkpoint_config_tool init   [checkpoint.json]
+const HELP: &str = "卡口配置工具：创建、编辑和查看 USB / TF 卡导入用的 checkpoint.cfg。
 
-不指定输出时，decode / encode 在输入文件旁生成对应扩展名的文件。
-show / decode 兼容 CPCF V1 和 V2，encode 生成 V2。
-encode 仅在指定 --force 时覆盖已有输出。";
+从零生成配置（在 exe 所在目录执行）：
+  1. ./checkpoint_config_tool.exe init checkpoint.json
+  2. 用记事本打开 checkpoint.json，修改 items 里的 voice（语音）和 display（字幕），保存为 UTF-8。
+  3. ./checkpoint_config_tool.exe encode checkpoint.json checkpoint.cfg
+  4. ./checkpoint_config_tool.exe show checkpoint.cfg
+
+已有 CFG 要修改：
+  ./checkpoint_config_tool.exe decode checkpoint.cfg checkpoint.json
+  编辑 JSON 后重新 encode；需要覆盖原 CFG 时，在 encode 命令末尾加 --force。
+  init 和 decode 不覆盖已有 JSON；可另指定一个 JSON 文件名。
+
+导入到板子：
+  1. 将 checkpoint.cfg 复制到 U 盘或 TF 卡的根目录。
+  2. 长按 SW3 进入资料导入，松手后短按 SW3 选 TF 卡，短按 SW4 选 U 盘。
+  3. 导入成功后板子会重启，从 EEPROM 应用新配置。
+  板上没有有效配置时采用文件中的 device_id；已有有效配置时保留本机 ID。
+
+提示：
+  volume_level 为 0～31，模板默认是 0，试听前可先调高。
+  decode / encode 省略输出文件名时，会在输入文件旁生成对应扩展名的文件。";
 
 type ToolResult<T> = Result<T, String>;
 
@@ -100,7 +110,7 @@ impl Config {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(&[
-            VERSION_V2,
+            FORMAT_VERSION,
             self.device_id,
             self.voice_repeat,
             self.display_repeat,
@@ -121,26 +131,18 @@ impl Config {
     }
 
     fn decode(bytes: &[u8]) -> ToolResult<Self> {
+        if bytes.len() < MAGIC.len() + 1 {
+            return Err("配置文件长度不正确".into());
+        }
+        if &bytes[..MAGIC.len()] != MAGIC {
+            return Err("不是 CPCF 配置文件".into());
+        }
+        if bytes[MAGIC.len()] != FORMAT_VERSION {
+            return Err("配置文件格式不匹配，请用当前工具从 JSON 重新生成".into());
+        }
         if !(MIN_SIZE..=MAX_SIZE).contains(&bytes.len()) {
             return Err("配置文件长度不正确".into());
         }
-        if &bytes[..4] != MAGIC {
-            return Err("不是 CPCF 配置文件".into());
-        }
-        let (header_len, display_max, led_mode, volume_level, features) = match bytes[4] {
-            VERSION_V1 => (
-                HEADER_V1,
-                DISPLAY_MAX_V1,
-                LED_MODE_DEFAULT,
-                VOLUME_DEFAULT,
-                FEATURE_MASK,
-            ),
-            VERSION_V2 if bytes.len() >= HEADER_V2 + BODY_OVERHEAD => {
-                (HEADER_V2, DISPLAY_MAX, bytes[10], bytes[11], bytes[12])
-            }
-            VERSION_V2 => return Err("CPCF V2 配置文件长度不正确".into()),
-            _ => return Err("不支持的 CPCF 配置文件版本".into()),
-        };
         let (body, crc) = bytes.split_at(bytes.len() - 4);
         if crc32fast::hash(body).to_le_bytes() != crc {
             return Err("配置文件 CRC32 校验失败".into());
@@ -156,17 +158,17 @@ impl Config {
             display_repeat: body[7],
             pir_enabled,
             pir_item: body[9],
-            led_mode,
-            volume_level,
-            features,
+            led_mode: body[10],
+            volume_level: body[11],
+            features: body[12],
             items: Vec::with_capacity(ITEMS),
         };
         config.validate()?;
-        let mut tail = &body[header_len..];
+        let mut tail = &body[HEADER_SIZE..];
         for n in 1..=ITEMS {
             config.items.push(Item {
                 voice: read_text(&mut tail, VOICE_MAX, n, "语音")?,
-                display: read_text(&mut tail, display_max, n, "字幕")?,
+                display: read_text(&mut tail, DISPLAY_MAX, n, "字幕")?,
             });
         }
         if !tail.is_empty() {

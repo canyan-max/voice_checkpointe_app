@@ -1,15 +1,15 @@
 /**
  **************************************************************************************************
- *@file               :   eeprom_self_test_service.h
- *@brief              :   Read, test and restore a reserved EEPROM window.
+ *@file               :   bsp_key.h
+ *@brief              :   Read the board keys as pressed or released.
  *@version            :   V1.0
  *@note               :   1 tab == 4 spaces!
  **************************************************************************************************
  */
 
 /* define to prevent recursive inclusion --------------------------------------------------------*/
-#ifndef EEPROM_SELF_TEST_SERVICE_H
-#define EEPROM_SELF_TEST_SERVICE_H
+#ifndef BSP_KEY_H
+#define BSP_KEY_H
 
 /* includes -------------------------------------------------------------------------------------*/
 #include <stdint.h>
@@ -22,25 +22,21 @@ extern "C" {
 /* define ---------------------------------------------------------------------------------------*/
 
 /* typedef --------------------------------------------------------------------------------------*/
-typedef enum EEPROM_SELF_TEST_STEP_T {
-    EEPROM_SELF_TEST_BACKUP = 0U,
-    EEPROM_SELF_TEST_WRITE,
-    EEPROM_SELF_TEST_READBACK,
-    EEPROM_SELF_TEST_DONE,
-} eeprom_self_test_step_t;
+typedef enum BSP_KEY_ID_T {
+    BSP_KEY_SW3 = 0U,
+    BSP_KEY_SW4,
+    BSP_KEY_NUM,
+} bsp_key_id_t;
 
 /* variables ------------------------------------------------------------------------------------*/
 
 /* function  ------------------------------------------------------------------------------------*/
-/* Only one task may access the EEPROM during the test. The caller supplies the write-cycle delay.
- * p_restore_ret separately reports recovery after any attempted write. */
-platform_err_t eeprom_self_test_service_run(void (*pf_wait_ready)(uint32_t delay_ms),
-                                            eeprom_self_test_step_t *p_step,
-                                            platform_err_t          *p_restore_ret);
+/* Writes 1 when pressed and 0 when released, only on success. */
+platform_err_t bsp_key_read(bsp_key_id_t id, uint8_t *p_pressed);
 
 #ifdef __cplusplus
 }
 #endif // end of __cplusplus
 
-#endif /* EEPROM_SELF_TEST_SERVICE_H */
+#endif /* BSP_KEY_H */
 /* end of file ----------------------------------------------------------------------------------*/
