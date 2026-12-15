@@ -107,6 +107,10 @@ comm_send_reply(comm_protocol_reply_kind_t kind, const uint8_t *p_data, uint16_t
     return s_comm_io.pf_send(p_data, size, timeout_ms);
 }
 
+static platform_err_t comm_mp3_stop(void) {
+    return audio_playback_app_stop();
+}
+
 static proto_mp3_result_t comm_mp3_result(platform_err_t ret) {
     switch (ret) {
         case PLATFORM_ERR_OK:
@@ -389,7 +393,6 @@ platform_err_t comm_app_master_init(const comm_app_io_t *p_io) {
 
 platform_err_t comm_app_init(const comm_app_io_t           *p_io,
                              const comm_protocol_actions_t *p_actions,
-                             uint8_t                        initial_device_id,
                              void (*pf_periodic)(void)) {
     if (NULL == p_actions || NULL == p_io || NULL == p_io->pf_init || NULL == p_io->pf_receive ||
         NULL == p_io->pf_send || NULL == p_io->pf_get_rx_progress) {
@@ -404,8 +407,9 @@ platform_err_t comm_app_init(const comm_app_io_t           *p_io,
     actions.pf_mp3_list             = comm_mp3_list;
     actions.pf_mp3_status           = comm_mp3_status;
     actions.pf_mp3_play             = comm_mp3_play;
+    actions.pf_mp3_stop             = comm_mp3_stop;
     platform_err_t ret = comm_protocol_service_init(&s_protocol, &actions, comm_send_reply,
-                                                    initial_device_id, s_comm_storage,
+                                                    s_comm_storage,
                                                     sizeof(s_comm_storage) /
                                                         sizeof(s_comm_storage[0U]));
     if (PLATFORM_ERR_OK != ret) {

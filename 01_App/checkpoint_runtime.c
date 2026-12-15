@@ -11,6 +11,7 @@
 #include <string.h>
 #include "FreeRTOS.h"
 #include "task.h"
+#include "semphr.h"
 #include "checkpoint_runtime.h"
 #include "audio_playback_app.h"
 #include "audio_volume_app.h"
@@ -39,8 +40,11 @@ typedef struct CHECKPOINT_PIR_SNAPSHOT_T {
 } checkpoint_pir_snapshot_t;
 
 /* variables ------------------------------------------------------------------------------------*/
-/* COMM owns live settings once started; media uses only the storage import API. */
+/* Shared by the serial entry points; media uses only the storage import API. */
 static checkpoint_config_t s_checkpoint_config;
+static StaticSemaphore_t   s_checkpoint_lock_storage;
+static SemaphoreHandle_t   p_checkpoint_lock;
+static uint8_t             s_checkpoint_id_pending;
 static uint8_t             s_checkpoint_storage_ready;
 static uint32_t            s_checkpoint_save_quiet_ms; /* Zero when no save is pending. */
 static uint32_t            s_checkpoint_save_since_ms;
@@ -136,35 +140,28 @@ static platform_err_t checkpoint_pir_config_changed(const checkpoint_config_t *p
     return checkpoint_config_mark_changed(ret);
 }
 
-static void checkpoint_comm_device_id_changed(void *p_context, uint8_t device_id) {
-    checkpoint_config_t *p_config = p_context;
-    if (NULL != p_config) {
-        p_config->device_id = device_id;
-        (void)checkpoint_config_mark_changed(PLATFORM_ERR_OK);
-    }
-}
-
-static void checkpoint_comm_config_poll(void) {
-    checkpoint_config_t *p_config     = &s_checkpoint_config;
-    uint8_t              volume_level = 0U;
-    if (0U != s_checkpoint_storage_ready &&
-        PLATFORM_ERR_OK == audio_volume_app_get(&volume_level)) {
-        checkpoint_volume_changed(p_config, volume_level);
-    }
-    if (0U == s_checkpoint_save_quiet_ms) {
+static void checkpoint_config_poll(void) {
+    if (0U == s_checkpoint_storage_ready || NULL == p_checkpoint_lock) {
         return;
+    }
+    uint8_t volume_level = 0U;
+    const platform_err_t volume_ret = audio_volume_app_get(&volume_level);
+    if (pdTRUE != xSemaphoreTake(p_checkpoint_lock, 0U)) {
+        return;
+    }
+    if (PLATFORM_ERR_OK == volume_ret) {
+        checkpoint_volume_changed(&s_checkpoint_config, volume_level);
     }
     const uint32_t now_ms = plat_tick_get_ms();
-    if ((uint32_t)(now_ms - s_checkpoint_save_since_ms) < s_checkpoint_save_quiet_ms) {
-        return;
-    }
-
-    if (0U != checkpoint_persist_app_submit(p_config)) {
+    if (0U != s_checkpoint_save_quiet_ms &&
+        (uint32_t)(now_ms - s_checkpoint_save_since_ms) >= s_checkpoint_save_quiet_ms &&
+        0U != checkpoint_persist_app_submit(&s_checkpoint_config)) {
         s_checkpoint_save_quiet_ms = 0U;
     }
+    (void)xSemaphoreGive(p_checkpoint_lock);
 }
 
-static platform_err_t checkpoint_comm_voice_set(void          *p_context,
+static platform_err_t checkpoint_action_voice_set(void          *p_context,
                                                 uint8_t        item_number,
                                                 const uint8_t *p_text,
                                                 uint16_t       text_size) {
@@ -173,13 +170,13 @@ static platform_err_t checkpoint_comm_voice_set(void          *p_context,
                                                                      text_size));
 }
 
-static platform_err_t checkpoint_comm_voice_repeat_set(void *p_context, uint8_t repeat_count) {
+static platform_err_t checkpoint_action_voice_repeat_set(void *p_context, uint8_t repeat_count) {
     return checkpoint_pir_config_changed(p_context,
                                          checkpoint_config_voice_repeat_set(p_context,
                                                                             repeat_count));
 }
 
-static platform_err_t checkpoint_comm_display_set(void          *p_context,
+static platform_err_t checkpoint_action_display_set(void          *p_context,
                                                   uint8_t        item_number,
                                                   const uint8_t *p_text,
                                                   uint16_t       text_size) {
@@ -188,7 +185,7 @@ static platform_err_t checkpoint_comm_display_set(void          *p_context,
                                                                        p_text, text_size));
 }
 
-static platform_err_t checkpoint_comm_display_repeat_set(void *p_context, uint8_t repeat_count) {
+static platform_err_t checkpoint_action_display_repeat_set(void *p_context, uint8_t repeat_count) {
     return checkpoint_pir_config_changed(p_context,
                                          checkpoint_config_display_repeat_set(p_context,
                                                                               repeat_count));
@@ -212,19 +209,19 @@ static platform_err_t checkpoint_play_voice_item(const checkpoint_voice_item_t *
     return audio_playback_app_voice_request(&request);
 }
 
-static platform_err_t checkpoint_comm_play(void *p_context, uint8_t item_number) {
+static platform_err_t checkpoint_action_play(void *p_context, uint8_t item_number) {
     checkpoint_voice_item_t item = {0};
     const platform_err_t    ret  = checkpoint_config_voice_item_get(p_context, item_number, &item);
     return (PLATFORM_ERR_OK == ret) ? checkpoint_play_voice_item(&item, AUDIO_PLAYBACK_ORIGIN_COMM)
                                     : ret;
 }
 
-static platform_err_t checkpoint_comm_stop(void *p_context) {
+static platform_err_t checkpoint_action_stop(void *p_context) {
     (void)p_context;
     return audio_playback_app_stop();
 }
 
-static platform_err_t checkpoint_comm_pir_enable_set(void *p_context, uint8_t enabled) {
+static platform_err_t checkpoint_action_pir_enable_set(void *p_context, uint8_t enabled) {
     checkpoint_config_t *p_config = p_context;
     if (NULL == p_config) {
         return PLATFORM_ERR_PARAM;
@@ -235,13 +232,13 @@ static platform_err_t checkpoint_comm_pir_enable_set(void *p_context, uint8_t en
     return (was_enabled != enabled) ? checkpoint_pir_config_changed(p_config, ret) : ret;
 }
 
-static platform_err_t checkpoint_comm_pir_item_set(void *p_context, uint8_t item_number) {
+static platform_err_t checkpoint_action_pir_item_set(void *p_context, uint8_t item_number) {
     return checkpoint_pir_config_changed(p_context,
                                          checkpoint_config_pir_item_set(p_context, item_number));
 }
 
 static platform_err_t
-checkpoint_comm_setting_get(void *p_context, uint8_t command, uint8_t *p_value) {
+checkpoint_action_setting_get(void *p_context, uint8_t command, uint8_t *p_value) {
     const checkpoint_config_t *p_config = p_context;
     if ((NULL == p_config) || (NULL == p_value)) {
         return PLATFORM_ERR_PARAM;
@@ -277,7 +274,7 @@ checkpoint_comm_setting_get(void *p_context, uint8_t command, uint8_t *p_value) 
 }
 
 static platform_err_t
-checkpoint_comm_output_setting_set(void *p_context, uint8_t command, uint8_t value) {
+checkpoint_action_output_setting_set(void *p_context, uint8_t command, uint8_t value) {
     checkpoint_config_t *p_config = p_context;
     if (NULL == p_config) {
         return PLATFORM_ERR_PARAM;
@@ -288,11 +285,8 @@ checkpoint_comm_output_setting_set(void *p_context, uint8_t command, uint8_t val
             ret = checkpoint_config_led_mode_set(p_config, value);
             break;
         case PROTO_CHECKPOINT_VOLUME:
-            ret = audio_volume_app_set(value);
-            if (PLATFORM_ERR_OK == ret) {
-                checkpoint_volume_changed(p_config, value);
-            }
-            return ret;
+            /* The periodic snapshot captures the applied level, including panel changes. */
+            return audio_volume_app_set(value);
         case PROTO_CHECKPOINT_FEATURES:
             ret = checkpoint_config_features_set(p_config, value);
             break;
@@ -332,6 +326,7 @@ static void checkpoint_pir_play(const checkpoint_pir_snapshot_t *p_snapshot) {
 
 /* exported functions ---------------------------------------------------------------------------*/
 uint8_t checkpoint_runtime_init(uint8_t eeprom_ready) {
+    p_checkpoint_lock = xSemaphoreCreateMutexStatic(&s_checkpoint_lock_storage);
     checkpoint_config_defaults(&s_checkpoint_config, PROTO_CHECKPOINT_DEFAULT_ID);
     uint8_t formatted = 0U;
     const storage_filesystem_service_ret_t ret =
@@ -381,23 +376,106 @@ void checkpoint_runtime_pir_poll(uint32_t now_ms) {
     taskEXIT_CRITICAL();
 }
 
+uint8_t checkpoint_runtime_device_id(void) {
+    taskENTER_CRITICAL();
+    const uint8_t id = s_checkpoint_config.device_id;
+    taskEXIT_CRITICAL();
+    return id;
+}
+
+void checkpoint_runtime_request(const proto_checkpoint_request_t *p_request,
+                                uint8_t                           checksum_ok,
+                                comm_checkpoint_send_fn_t         pf_send,
+                                void                             *p_send_context) {
+    static const comm_checkpoint_actions_t s_actions =
+        {.p_context             = &s_checkpoint_config,
+         .pf_voice_set          = checkpoint_action_voice_set,
+         .pf_voice_repeat_set   = checkpoint_action_voice_repeat_set,
+         .pf_display_set        = checkpoint_action_display_set,
+         .pf_display_repeat_set = checkpoint_action_display_repeat_set,
+         .pf_play               = checkpoint_action_play,
+         .pf_stop               = checkpoint_action_stop,
+         .pf_pir_enable_set     = checkpoint_action_pir_enable_set,
+         .pf_pir_item_set       = checkpoint_action_pir_item_set,
+         .pf_setting_get        = checkpoint_action_setting_get,
+         .pf_output_setting_set = checkpoint_action_output_setting_set};
+    if (NULL == p_request || NULL == pf_send || NULL == p_checkpoint_lock) {
+        return;
+    }
+
+    const uint8_t valid = (0U != checksum_ok && 0U != proto_checkpoint_payload_valid(p_request));
+    const uint8_t discovery  = PROTO_CHECKPOINT_DISCOVERY_ID == p_request->id;
+    const uint8_t id_command = PROTO_CHECKPOINT_DEVICE_ID == p_request->command;
+    if (0U != discovery &&
+        (0U == valid || 0U == id_command || PROTO_CHECKPOINT_QUERY != p_request->p_payload[0U])) {
+        return;
+    }
+
+    /* The mutex covers RAM and nonblocking submission only. Never hold it over TX or I2C. */
+    (void)xSemaphoreTake(p_checkpoint_lock, portMAX_DELAY);
+    const uint8_t old_id = s_checkpoint_config.device_id;
+    if (0U == discovery && old_id != p_request->id) {
+        (void)xSemaphoreGive(p_checkpoint_lock);
+        return;
+    }
+    uint8_t       status         = PROTO_CHECKPOINT_ACK_FAILED;
+    uint8_t       update_id      = 0U;
+    uint8_t       new_id         = old_id;
+    const uint8_t volume_command = (0U != valid && PROTO_CHECKPOINT_VOLUME == p_request->command);
+    if (0U != valid && 0U != id_command) {
+        new_id = p_request->p_payload[0U];
+        if (0U != discovery) {
+            status = old_id;
+        } else if (0U == s_checkpoint_id_pending &&
+                   0U != checkpoint_config_device_id_valid(new_id)) {
+            status                  = PROTO_CHECKPOINT_ACK_OK;
+            update_id               = (old_id != new_id);
+            s_checkpoint_id_pending = update_id;
+        }
+    } else if (0U != valid && 0U == volume_command) {
+        status = comm_protocol_service_checkpoint_status(&s_actions, p_request);
+    }
+    (void)xSemaphoreGive(p_checkpoint_lock);
+
+    if (0U != volume_command) {
+        status = comm_protocol_service_checkpoint_status(&s_actions, p_request);
+    }
+    uint8_t              reply[PROTO_CHECKPOINT_REPLY_SIZE];
+    const size_t         size = proto_checkpoint_encode_reply(reply, sizeof(reply), p_request->id,
+                                                              p_request->command, status);
+    const platform_err_t tx   = (0U != size) ? pf_send(p_send_context, reply, (uint16_t)size)
+                                             : PLATFORM_ERR_PARAM;
+    if (0U != update_id) {
+        (void)xSemaphoreTake(p_checkpoint_lock, portMAX_DELAY);
+        if (PLATFORM_ERR_OK == tx) {
+            taskENTER_CRITICAL();
+            s_checkpoint_config.device_id = new_id;
+            taskEXIT_CRITICAL();
+            checkpoint_config_schedule_save(CHECKPOINT_SAVE_QUIET_MS);
+        }
+        s_checkpoint_id_pending = 0U;
+        (void)xSemaphoreGive(p_checkpoint_lock);
+        if (PLATFORM_ERR_OK == tx) {
+            plat_log_i("CHECKPOINT id_changed old=%02X new=%02X", (unsigned int)old_id,
+                       (unsigned int)new_id);
+        }
+    }
+    if (PLATFORM_ERR_OK != tx) {
+        plat_log_w("CHECKPOINT reply_failed cmd=%02X ret=%d", (unsigned int)p_request->command,
+                   (int)tx);
+    }
+}
+
 platform_err_t checkpoint_runtime_comm_start(const comm_app_io_t *p_io) {
-    const comm_protocol_actions_t comm_actions =
-        {.p_context               = &s_checkpoint_config,
-         .pf_voice_set            = checkpoint_comm_voice_set,
-         .pf_voice_repeat_set     = checkpoint_comm_voice_repeat_set,
-         .pf_display_set          = checkpoint_comm_display_set,
-         .pf_display_repeat_set   = checkpoint_comm_display_repeat_set,
-         .pf_play                 = checkpoint_comm_play,
-         .pf_stop                 = checkpoint_comm_stop,
-         .pf_pir_enable_set       = checkpoint_comm_pir_enable_set,
-         .pf_pir_item_set         = checkpoint_comm_pir_item_set,
-         .pf_setting_get          = checkpoint_comm_setting_get,
-         .pf_output_setting_set   = checkpoint_comm_output_setting_set,
-         .pf_device_id_changed    = checkpoint_comm_device_id_changed,
-         .pf_modem_config_request = remote_modem_app_config_request};
-    return comm_app_init(p_io, &comm_actions, s_checkpoint_config.device_id,
-                         checkpoint_comm_config_poll);
+    if (NULL == p_checkpoint_lock) {
+        return PLATFORM_ERR_HW;
+    }
+    const comm_protocol_actions_t actions = {
+        .pf_checkpoint           = checkpoint_runtime_request,
+        .pf_checkpoint_id        = checkpoint_runtime_device_id,
+        .pf_modem_config_request = remote_modem_app_config_request,
+    };
+    return comm_app_init(p_io, &actions, checkpoint_config_poll);
 }
 
 /* end of file ----------------------------------------------------------------------------------*/

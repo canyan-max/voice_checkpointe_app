@@ -35,6 +35,14 @@ void checkpoint_runtime_apply_startup_settings(void);
 /* Bind actions and start the existing COMM task; no separate runtime task. */
 platform_err_t checkpoint_runtime_comm_start(const comm_app_io_t *p_io);
 
+/* Per-port parsers borrow the current board address. Call from task context. */
+uint8_t checkpoint_runtime_device_id(void);
+/* Execute a decoded request synchronously and reply through its original transport. */
+void checkpoint_runtime_request(const proto_checkpoint_request_t *p_request,
+                                uint8_t                           checksum_ok,
+                                comm_checkpoint_send_fn_t        pf_send,
+                                void                             *p_send_context);
+
 /* Bind the ISR counter before starting COMM and board polling. */
 platform_err_t checkpoint_runtime_pir_init(uint32_t (*pf_edge_count)(void));
 /* Called only by the board poll task. */

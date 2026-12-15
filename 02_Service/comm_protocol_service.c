@@ -14,8 +14,6 @@
 /* define ---------------------------------------------------------------------------------------*/
 #define COMM_RESERVED_ID_1 (0x01U)
 #define COMM_RESERVED_ID_8 (0x08U)
-#define COMM_ACK_OK        (0xFFU)
-#define COMM_ACK_FAILED    (0x00U)
 
 #define COMM_MP3_LIST_HEADER_BYTES (3U)
 #define COMM_MP3_LIST_ENTRY_BYTES  (5U)
@@ -32,9 +30,15 @@ static const uint8_t s_modbus_units[] = {COMM_RESERVED_ID_1, COMM_RESERVED_ID_8}
 
 /* private functions ----------------------------------------------------------------------------*/
 
-/* Called only after checksum and payload validation. */
-static uint8_t comm_actions_handle(comm_protocol_service_t          *p_service,
-                                   const proto_checkpoint_request_t *p_request) {
+uint8_t comm_protocol_service_checkpoint_status(const comm_checkpoint_actions_t  *p_actions,
+                                                const proto_checkpoint_request_t *p_request) {
+    if (NULL == p_actions || 0U == proto_checkpoint_payload_valid(p_request) ||
+        NULL == p_actions->pf_voice_set || NULL == p_actions->pf_display_set ||
+        NULL == p_actions->pf_voice_repeat_set || NULL == p_actions->pf_display_repeat_set ||
+        NULL == p_actions->pf_play || NULL == p_actions->pf_stop ||
+        NULL == p_actions->pf_pir_enable_set || NULL == p_actions->pf_pir_item_set) {
+        return PROTO_CHECKPOINT_ACK_FAILED;
+    }
     uint8_t       item_number  = 1U;
     uint8_t       display_text = 0U;
     const uint8_t command      = p_request->command;
@@ -49,12 +53,11 @@ static uint8_t comm_actions_handle(comm_protocol_service_t          *p_service,
                                 (command >= PROTO_CHECKPOINT_PIR_ITEM)));
         if (0U != query) {
             uint8_t result = 0U;
-            return ((NULL != p_service->actions.pf_setting_get) &&
+            return ((NULL != p_actions->pf_setting_get) &&
                     (PLATFORM_ERR_OK ==
-                     p_service->actions.pf_setting_get(p_service->actions.p_context, command,
-                                                       &result)))
+                     p_actions->pf_setting_get(p_actions->p_context, command, &result)))
                        ? result
-                       : COMM_ACK_FAILED;
+                       : PROTO_CHECKPOINT_ACK_FAILED;
         }
     }
 
@@ -78,114 +81,56 @@ static uint8_t comm_actions_handle(comm_protocol_service_t          *p_service,
             }
             break;
         case PROTO_CHECKPOINT_VOICE_REPEAT: {
-            platform_err_t ret = p_service->actions
-                                     .pf_voice_repeat_set(p_service->actions.p_context,
-                                                          p_request->p_payload[0U]);
-            return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
+            platform_err_t ret = p_actions->pf_voice_repeat_set(p_actions->p_context,
+                                                                p_request->p_payload[0U]);
+            return (PLATFORM_ERR_OK == ret) ? PROTO_CHECKPOINT_ACK_OK : PROTO_CHECKPOINT_ACK_FAILED;
         }
         case PROTO_CHECKPOINT_DISPLAY_REPEAT: {
-            platform_err_t ret = p_service->actions
-                                     .pf_display_repeat_set(p_service->actions.p_context,
-                                                            p_request->p_payload[0U]);
-            return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
+            platform_err_t ret = p_actions->pf_display_repeat_set(p_actions->p_context,
+                                                                  p_request->p_payload[0U]);
+            return (PLATFORM_ERR_OK == ret) ? PROTO_CHECKPOINT_ACK_OK : PROTO_CHECKPOINT_ACK_FAILED;
         }
         case PROTO_CHECKPOINT_PIR_ENABLE: {
-            const uint8_t enabled = (0U != p_request->p_payload[0U]) ? 1U : 0U;
-            const platform_err_t
-                ret = p_service->actions.pf_pir_enable_set(p_service->actions.p_context, enabled);
-            return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
+            const uint8_t        enabled = (0U != p_request->p_payload[0U]) ? 1U : 0U;
+            const platform_err_t ret = p_actions->pf_pir_enable_set(p_actions->p_context, enabled);
+            return (PLATFORM_ERR_OK == ret) ? PROTO_CHECKPOINT_ACK_OK : PROTO_CHECKPOINT_ACK_FAILED;
         }
         case PROTO_CHECKPOINT_PIR_ITEM: {
-            const platform_err_t ret = p_service->actions
-                                           .pf_pir_item_set(p_service->actions.p_context,
-                                                            p_request->p_payload[0U]);
-            return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
+            const platform_err_t ret = p_actions->pf_pir_item_set(p_actions->p_context,
+                                                                  p_request->p_payload[0U]);
+            return (PLATFORM_ERR_OK == ret) ? PROTO_CHECKPOINT_ACK_OK : PROTO_CHECKPOINT_ACK_FAILED;
         }
         case PROTO_CHECKPOINT_LED_MODE:
         case PROTO_CHECKPOINT_VOLUME:
         case PROTO_CHECKPOINT_FEATURES:
-            return ((NULL != p_service->actions.pf_output_setting_set) &&
-                    (PLATFORM_ERR_OK ==
-                     p_service->actions.pf_output_setting_set(p_service->actions.p_context, command,
-                                                              p_request->p_payload[0U])))
-                       ? COMM_ACK_OK
-                       : COMM_ACK_FAILED;
+            return ((NULL != p_actions->pf_output_setting_set) &&
+                    (PLATFORM_ERR_OK == p_actions->pf_output_setting_set(p_actions->p_context,
+                                                                         command,
+                                                                         p_request->p_payload[0U])))
+                       ? PROTO_CHECKPOINT_ACK_OK
+                       : PROTO_CHECKPOINT_ACK_FAILED;
         case PROTO_CHECKPOINT_PLAY: {
             item_number        = p_request->p_payload[0U];
             platform_err_t ret = (0U == item_number)
-                                     ? p_service->actions.pf_stop(p_service->actions.p_context)
-                                     : p_service->actions.pf_play(p_service->actions.p_context,
-                                                                  item_number);
-            plat_log_i("COMM voice enqueue: item=%u ret=%d", (unsigned int)item_number, (int)ret);
-            return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
+                                     ? p_actions->pf_stop(p_actions->p_context)
+                                     : p_actions->pf_play(p_actions->p_context, item_number);
+            return (PLATFORM_ERR_OK == ret) ? PROTO_CHECKPOINT_ACK_OK : PROTO_CHECKPOINT_ACK_FAILED;
         }
         default:
-            /* Other validated commands retain their protocol test replies. */
-            return COMM_ACK_OK;
+            return PROTO_CHECKPOINT_ACK_FAILED;
     }
 
     platform_err_t ret = (0U != display_text)
-                             ? p_service->actions.pf_display_set(p_service->actions.p_context,
-                                                                 item_number, p_request->p_payload,
-                                                                 p_request->length)
-                             : p_service->actions.pf_voice_set(p_service->actions.p_context,
-                                                               item_number, p_request->p_payload,
-                                                               p_request->length);
-    return (PLATFORM_ERR_OK == ret) ? COMM_ACK_OK : COMM_ACK_FAILED;
+                             ? p_actions->pf_display_set(p_actions->p_context, item_number,
+                                                         p_request->p_payload, p_request->length)
+                             : p_actions->pf_voice_set(p_actions->p_context, item_number,
+                                                       p_request->p_payload, p_request->length);
+    return (PLATFORM_ERR_OK == ret) ? PROTO_CHECKPOINT_ACK_OK : PROTO_CHECKPOINT_ACK_FAILED;
 }
 
-static void comm_handle_request(comm_protocol_service_t          *p_service,
-                                const proto_checkpoint_request_t *p_request,
-                                uint8_t                           checksum_ok) {
-    uint8_t reply[PROTO_CHECKPOINT_REPLY_SIZE];
-
-    uint8_t status    = COMM_ACK_FAILED;
-    uint8_t update_id = 0U;
-    if ((0U != checksum_ok) && (0U != proto_checkpoint_payload_valid(p_request))) {
-        status = COMM_ACK_OK;
-        if (PROTO_CHECKPOINT_DEVICE_ID == p_request->command) {
-            const uint8_t requested_id = p_request->p_payload[0U];
-            if (PROTO_CHECKPOINT_DISCOVERY_ID == p_request->id &&
-                PROTO_CHECKPOINT_QUERY == requested_id) {
-                status = proto_rx_checkpoint_id_get(&p_service->rx);
-            } else if (COMM_RESERVED_ID_1 == requested_id || COMM_RESERVED_ID_8 == requested_id ||
-                       PROTO_CHECKPOINT_DISCOVERY_ID == requested_id) {
-                status = COMM_ACK_FAILED;
-            } else {
-                update_id = (uint8_t)(proto_rx_checkpoint_id_get(&p_service->rx) != requested_id);
-            }
-        } else {
-            status = comm_actions_handle(p_service, p_request);
-        }
-    }
-
-    size_t size = proto_checkpoint_encode_reply(reply, sizeof(reply), p_request->id,
-                                                p_request->command, status);
-    if (0U == size) {
-        plat_log_e("COMM reply encode failed: cmd=%02X", (unsigned int)p_request->command);
-        return;
-    }
-
-    platform_err_t ret = p_service->pf_send(COMM_PROTOCOL_REPLY_CHECKPOINT, reply, (uint16_t)size);
-    if (PLATFORM_ERR_OK != ret) {
-        plat_log_e("COMM reply send failed: cmd=%02X ret=%d", (unsigned int)p_request->command,
-                   (int)ret);
-        return;
-    }
-
-    if (0U != update_id) {
-        /* The reply used the old ID. Switch RX matching after it is sent. */
-        const uint8_t new_id = p_request->p_payload[0U];
-        proto_rx_checkpoint_id_set(&p_service->rx, new_id);
-        if (NULL != p_service->actions.pf_device_id_changed) {
-            p_service->actions.pf_device_id_changed(p_service->actions.p_context, new_id);
-        }
-        plat_log_i("COMM ID changed: %02X -> %02X", (unsigned int)p_request->id,
-                   (unsigned int)new_id);
-    }
-
-    plat_log_d("COMM reply sent: id=%02X cmd=%02X data=%02X", (unsigned int)p_request->id,
-               (unsigned int)p_request->command, (unsigned int)status);
+static platform_err_t comm_checkpoint_send(void *p_context, const uint8_t *p_data, uint16_t size) {
+    const comm_protocol_service_t *p_service = p_context;
+    return p_service->pf_send(COMM_PROTOCOL_REPLY_CHECKPOINT, p_data, size);
 }
 
 static void comm_config_handle(comm_protocol_service_t    *p_service,
@@ -210,8 +155,8 @@ static void comm_config_handle(comm_protocol_service_t    *p_service,
 static void comm_modbus_handle(comm_protocol_service_t      *p_service,
                                const proto_modbus_request_t *p_request) {
     const size_t size = proto_modbus_read_reply(p_request, p_service->actions.pf_modbus_read,
-                                                p_service->actions.p_context, p_service->p_storage,
-                                                p_service->storage_words);
+                                                p_service->actions.p_modbus_context,
+                                                p_service->p_storage, p_service->storage_words);
     if (0U == size) {
         return;
     }
@@ -268,7 +213,7 @@ static proto_mp3_result_t comm_mp3_list_reply(const comm_protocol_actions_t *p_a
 
 static void comm_mp3_handle(comm_protocol_service_t *p_service,
                             const proto_mp3_frame_t *p_request) {
-    if (p_request->id != proto_rx_checkpoint_id_get(&p_service->rx) ||
+    if (p_request->id != p_service->actions.pf_checkpoint_id() ||
         0U != (PROTO_MP3_RESPONSE_BIT & p_request->command) ||
         NULL == p_service->actions.pf_mp3_status) {
         return;
@@ -306,8 +251,8 @@ static void comm_mp3_handle(comm_protocol_service_t *p_service,
             }
             break;
         case PROTO_MP3_STOP:
-            if (0U == p_request->size && NULL != p_service->actions.pf_stop) {
-                const platform_err_t ret = p_service->actions.pf_stop(p_service->actions.p_context);
+            if (0U == p_request->size && NULL != p_service->actions.pf_mp3_stop) {
+                const platform_err_t ret = p_service->actions.pf_mp3_stop();
                 result                   = (PLATFORM_ERR_OK == ret)     ? PROTO_MP3_OK
                                            : (PLATFORM_ERR_BUSY == ret) ? PROTO_MP3_BUSY
                                                                         : PROTO_MP3_FAILED;
@@ -344,16 +289,21 @@ void comm_protocol_service_feed(comm_protocol_service_t *p_service,
     proto_rx_frame_t frame   = {0};
     uint8_t          invalid = 0U;
     for (uint16_t i = 0U; i < size; i++) {
+        if (0U == proto_rx_partial_size(&p_service->rx)) {
+            proto_rx_checkpoint_id_set(&p_service->rx, p_service->actions.pf_checkpoint_id());
+        }
         switch (proto_rx_feed(&p_service->rx, p_data[i], &frame)) {
             case PROTO_RX_CHECKPOINT_FRAME:
-                comm_handle_request(p_service, &frame.checkpoint, 1U);
+                p_service->actions.pf_checkpoint(&frame.checkpoint, 1U, comm_checkpoint_send,
+                                                 p_service);
                 plat_log_d("COMM RX valid: id=%02X cmd=%02X len=%u checksum=OK",
                            (unsigned int)frame.checkpoint.id,
                            (unsigned int)frame.checkpoint.command,
                            (unsigned int)frame.checkpoint.length);
                 break;
             case PROTO_RX_CHECKPOINT_BAD_CHECKSUM:
-                comm_handle_request(p_service, &frame.checkpoint, 0U);
+                p_service->actions.pf_checkpoint(&frame.checkpoint, 0U, comm_checkpoint_send,
+                                                 p_service);
                 plat_log_w("COMM RX bad checksum: id=%02X cmd=%02X",
                            (unsigned int)frame.checkpoint.id,
                            (unsigned int)frame.checkpoint.command);
@@ -385,21 +335,18 @@ void comm_protocol_service_feed(comm_protocol_service_t *p_service,
 platform_err_t comm_protocol_service_init(comm_protocol_service_t       *p_service,
                                           const comm_protocol_actions_t *p_actions,
                                           comm_protocol_send_fn_t        pf_send,
-                                          uint8_t                        checkpoint_id,
                                           uint16_t                      *p_storage,
                                           uint16_t                       storage_words) {
     if (NULL == p_service || NULL == p_actions || NULL == pf_send || NULL == p_storage ||
-        storage_words > UINT16_MAX / sizeof(p_storage[0U]) || NULL == p_actions->pf_voice_set ||
-        NULL == p_actions->pf_display_set || NULL == p_actions->pf_voice_repeat_set ||
-        NULL == p_actions->pf_display_repeat_set || NULL == p_actions->pf_play ||
-        NULL == p_actions->pf_stop || NULL == p_actions->pf_pir_enable_set ||
-        NULL == p_actions->pf_pir_item_set) {
+        storage_words > UINT16_MAX / sizeof(p_storage[0U]) || NULL == p_actions->pf_checkpoint ||
+        NULL == p_actions->pf_checkpoint_id) {
         return PLATFORM_ERR_PARAM;
     }
     const uint16_t storage_bytes = (uint16_t)(storage_words * sizeof(p_storage[0U]));
     if ((NULL != p_actions->pf_modbus_read && storage_bytes < PROTO_MODBUS_READ_MAX_REPLY) ||
         (NULL != p_actions->pf_mp3_status && storage_bytes < PROTO_MP3_FRAME_MAX) ||
-        0U == proto_rx_init(&p_service->rx, checkpoint_id, (uint8_t *)p_storage, storage_bytes)) {
+        0U == proto_rx_init(&p_service->rx, p_actions->pf_checkpoint_id(), (uint8_t *)p_storage,
+                            storage_bytes)) {
         return PLATFORM_ERR_PARAM;
     }
 
@@ -425,7 +372,9 @@ uint32_t comm_protocol_service_partial_size(const comm_protocol_service_t *p_ser
 }
 
 uint8_t comm_protocol_service_checkpoint_id(const comm_protocol_service_t *p_service) {
-    return (NULL != p_service) ? proto_rx_checkpoint_id_get(&p_service->rx) : 0U;
+    return (NULL != p_service && NULL != p_service->actions.pf_checkpoint_id)
+               ? p_service->actions.pf_checkpoint_id()
+               : 0U;
 }
 
 /* end of file ----------------------------------------------------------------------------------*/

@@ -74,6 +74,8 @@ typedef struct CHECKPOINT_VOICE_ITEM_T {
 /* function  ------------------------------------------------------------------------------------*/
 /* The caller owns the config and serializes access. Item numbers are 1 to 3. */
 void checkpoint_config_defaults(checkpoint_config_t *p_config, uint8_t device_id);
+/* Reserved bus addresses cannot be assigned through the live configuration API. */
+uint8_t checkpoint_config_device_id_valid(uint8_t device_id);
 
 /* A zero length clears the item; p_text may be NULL only in that case. */
 platform_err_t checkpoint_config_voice_set(checkpoint_config_t *p_config,

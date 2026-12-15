@@ -3,6 +3,7 @@
 #define REMOTE_MODEM_APP_H
 #include "remote_modem_service.h"
 #include "proto_file_transfer.h"
+#include "comm_protocol_service.h"
 #define REMOTE_MODEM_APP_SEND_MAX_SIZE 256U
 /* The read callback supplies a snapshot. It must not block or poll hardware. */
 typedef struct REMOTE_MODEM_APP_IO_T {
@@ -10,6 +11,8 @@ typedef struct REMOTE_MODEM_APP_IO_T {
     void                  *p_context;
     void (*pf_file_receive)(const proto_file_frame_t *p_frame);
     uint8_t (*pf_file_active)(void);
+    comm_checkpoint_handle_fn_t pf_checkpoint;
+    uint8_t (*pf_checkpoint_id)(void);
 } remote_modem_app_io_t;
 typedef void (*remote_modem_tx_done_t)(platform_err_t result);
 typedef struct {

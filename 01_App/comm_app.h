@@ -42,7 +42,6 @@ typedef struct COMM_APP_IO_T {
  * Optional periodic work runs after the receive step. */
 platform_err_t comm_app_init(const comm_app_io_t           *p_io,
                              const comm_protocol_actions_t *p_actions,
-                             uint8_t                        initial_device_id,
                              void (*pf_periodic)(void));
 
 /* Publish one complete sample from task context after a successful acquisition. */

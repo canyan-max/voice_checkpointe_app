@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include "plat_error.h"
 #include "proto_modbus.h"
+#define REMOTE_MODEM_RTU_PV_UNIT  (0x01U)
+#define REMOTE_MODEM_RTU_BMS_UNIT (0x08U)
 #define REMOTE_MODEM_ID_SIZE 16U
 #define REMOTE_MODEM_IMEI_SIZE 15U
 #define REMOTE_MODEM_ICCID_SIZE 20U

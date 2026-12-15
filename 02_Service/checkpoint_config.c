@@ -22,6 +22,10 @@ static uint8_t checkpoint_config_item_valid(uint8_t item_number) {
 }
 
 /* exported functions ---------------------------------------------------------------------------*/
+uint8_t checkpoint_config_device_id_valid(uint8_t device_id) {
+    return (uint8_t)(0x01U != device_id && 0x08U != device_id && 0xFFU != device_id);
+}
+
 void checkpoint_config_defaults(checkpoint_config_t *p_config, uint8_t device_id) {
     if (NULL == p_config) {
         return;

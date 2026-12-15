@@ -15,8 +15,6 @@
 #define REMOTE_RETRY_DELAY_MS (10000U)
 #define REMOTE_SIM_RETRY_DELAY_MS (60000U)
 #define REMOTE_SIM_RETRY_COUNT (2U)
-#define REMOTE_RTU_PV_UNIT (0x01U)
-#define REMOTE_RTU_BMS_UNIT (0x08U)
 #define REMOTE_QUIET_READ 0U
 #define REMOTE_QUIET_WRITE 1U
 #define REMOTE_QUIET_RECOVER 2U
@@ -661,7 +659,8 @@ size_t remote_modem_service_rtu_feed(remote_modem_rtu_rx_t *p_rx,
     }
 
     proto_modbus_request_t request = {0};
-    if ((REMOTE_RTU_PV_UNIT == p_rx->data[0U] || REMOTE_RTU_BMS_UNIT == p_rx->data[0U]) &&
+    if ((REMOTE_MODEM_RTU_PV_UNIT == p_rx->data[0U] ||
+         REMOTE_MODEM_RTU_BMS_UNIT == p_rx->data[0U]) &&
         0U != proto_modbus_read_decode(p_rx->data, sizeof(p_rx->data), &request)) {
         p_rx->used = 0U;
         return proto_modbus_read_reply(&request, pf_read, p_context, p_storage, storage_words);

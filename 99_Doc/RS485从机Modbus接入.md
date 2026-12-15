@@ -6,6 +6,7 @@ Modbus 读保持寄存器解析器，卡口与 `CFG:` 继续由本口的 `proto_
 
 `comm_app` 管任务、串口收发及超时；`comm_protocol_service` 管分流、命令处理和组织回包，
 通过回调用到项目数据及业务。底层 `proto_*` 文件只处理字节和帧格式。
+卡口业务入口与 4G 透传口共用，两个口各自组包和回包，见[卡口多串口接入](卡口多串口接入.md)。
 
 `proto_modbus` 每次请求只调用一次寄存器回调。`energy_register_service` 按寄存器
 地址取光伏和 BMS 结构体里的当前 RAM 值，上电初值为 0。`comm_app` 绑定寄存器读取回调；

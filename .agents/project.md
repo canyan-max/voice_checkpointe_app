@@ -8,7 +8,8 @@
 | 按键与音量 | 双击 SW3 统一停止普通 MP3/TTS。SW3/SW4 短按减/加一档；长按 SW3 进入资料导入、长按 SW4 进入本地升级。`board_poll_app` 接收按键事件，`audio_volume_app` 在后台处理按键音量的 I2C 操作。 |
 | 配置与导入 | [EEPROM](../99_Doc/eeprom_bringup.md) 是唯一配置存储，USB/TF 导入和掉电保留已初验。[MP3 导入与删除](../99_Doc/MP3导入与删除.md) 操作的是 QSPI 的 LittleFS 分区。 |
 | 固件升级 | [USB/TF 升级与 Boot 交接](../99_Doc/USB固件升级_APP与Boot交接记录.md)，[4G 文件传输与板测](../99_Doc/file_transfer_protocol.md)。4G 后台暂存和 Boot 安装已初验；并行播放时主机口偶发发送超时仍需观察。 |
-| 通讯 | [本板 RS485 从机口与主机口](../99_Doc/RS485从机Modbus接入.md) 已初步压测；[4G](../99_Doc/remote_modem_flow.md) 使用透传读取 PV/BMS 缓存，维护命令 `CFG:` 从本板从机口进入。 |
+| 通讯 | [本板 RS485 从机口与主机口](../99_Doc/RS485从机Modbus接入.md) 已初步压测。RS485 从机口和 [4G](../99_Doc/remote_modem_flow.md) 共用的[卡口协议](../99_Doc/卡口多串口接入.md)已完成板测，含跨口配置、播放和改 ID 后复位保留。4G 继续支持 PV/BMS 读取和文件传输；`CFG:` 维护命令仍从本板 RS485 从机口进入。 |
+| ESP32 | 器件未到，实际 UART 及协议分流尚未接入。卡口共用入口已就绪，UART5 继续用于日志。 |
 | 日志 | [Logger](logging.md) 通过 `plat_log_*` 提供分级日志和启动后毫秒时间戳，可移植接口见 [Logger 使用说明](../06_Component/Log/README.md)。 |
 
 <details>

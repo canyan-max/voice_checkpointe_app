@@ -123,7 +123,9 @@ static void startup_modem_start(void) {
     const remote_modem_app_io_t modem_io = {
         .pf_modbus_read = comm_app_energy_read,
         .pf_file_receive = remote_file_app_receive,
-        .pf_file_active = remote_file_app_is_active
+        .pf_file_active = remote_file_app_is_active,
+        .pf_checkpoint = checkpoint_runtime_request,
+        .pf_checkpoint_id = checkpoint_runtime_device_id
     };
     plat_log_i("4G application init=%d", (int32_t)remote_modem_app_init(&modem_io));
 }

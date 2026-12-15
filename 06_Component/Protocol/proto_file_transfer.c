@@ -13,7 +13,6 @@
 #include "proto_modbus.h"
 
 /* define ---------------------------------------------------------------------------------------*/
-#define PROTO_FILE_MAGIC_1 (0x5AU)
 #define PROTO_FILE_VERSION (1U)
 #define PROTO_FILE_HEADER (10U)
 

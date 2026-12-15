@@ -10,9 +10,10 @@
 #define REMOTE_TASK_STACK_WORDS 1024U
 #define REMOTE_TASK_POLL_MS 10U
 #define REMOTE_RX_CHUNK_SIZE 256U
-#define REMOTE_RTU_RX_TIMEOUT_MS (1000U)
+#define REMOTE_FRAME_RX_TIMEOUT_MS (1000U)
 #define REMOTE_COMMAND_CONFIG 0U
 #define REMOTE_COMMAND_SEND 1U
+#define REMOTE_CHECKPOINT_PAYLOAD_BYTES (400U)
 typedef struct
 {
     uint8_t  type;
@@ -20,6 +21,13 @@ typedef struct
     uint8_t  data[REMOTE_MODEM_APP_SEND_MAX_SIZE];
     remote_modem_tx_done_t pf_done;
 } remote_command_t;
+typedef enum REMOTE_RX_KIND_T {
+    REMOTE_RX_IDLE = 0U,
+    REMOTE_RX_PREFIX,
+    REMOTE_RX_MODBUS,
+    REMOTE_RX_FILE,
+    REMOTE_RX_CHECKPOINT,
+} remote_rx_kind_t;
 /* One fixed slot rejects competing requests. No accumulated configuration
  * queue. Stack: 4 KiB initial budget for nested parser, framing and logging
  * calls; check stack high water via the status snapshot under configuration
@@ -36,15 +44,22 @@ static remote_modem_app_status_t remote_snapshot;
 static uint8_t                   remote_request_reserved;
 static uint8_t                   remote_backend_ready;
 static uint8_t                   remote_rx_data[REMOTE_RX_CHUNK_SIZE];
-static remote_command_t
-                      remote_active_command; /* owner-only dequeue/TX storage */
-static uint8_t        s_remote_link_connected = 0xFFU;
-static uint32_t       remote_received_bytes;
-static remote_modem_rtu_rx_t s_remote_rtu_rx;
-static uint16_t              s_remote_rtu_tx[(PROTO_MODBUS_READ_MAX_REPLY + 1U) / 2U];
-static uint32_t              s_remote_rtu_last_rx_ms;
-static platform_err_t        remote_last_request_error;
-static proto_file_rx_t       s_remote_file_rx;
+static remote_command_t          remote_active_command; /* owner-only dequeue/TX storage */
+static uint8_t                   s_remote_link_connected = 0xFFU;
+static uint32_t                  remote_received_bytes;
+static remote_modem_rtu_rx_t     s_remote_rtu_rx;
+static uint16_t                  s_remote_rtu_tx[(PROTO_MODBUS_READ_MAX_REPLY + 1U) / 2U];
+static uint32_t                  s_remote_last_rx_ms;
+static platform_err_t            remote_last_request_error;
+static proto_file_rx_t           s_remote_file_rx;
+/* A port owns its parser and borrows the shared configuration only after a complete frame. */
+_Static_assert(REMOTE_CHECKPOINT_PAYLOAD_BYTES >= PROTO_CHECKPOINT_VOICE_TEXT_MAX_BYTES &&
+                   REMOTE_CHECKPOINT_PAYLOAD_BYTES >= PROTO_CHECKPOINT_DISPLAY_TEXT_MAX_BYTES,
+               "4G must fit the longest checkpoint payload");
+static uint8_t                   s_remote_checkpoint_payload[REMOTE_CHECKPOINT_PAYLOAD_BYTES];
+static proto_checkpoint_parser_t s_remote_checkpoint_rx;
+static remote_rx_kind_t          s_remote_rx_kind;
+static uint8_t                   s_remote_rx_prefix;
 
 static void remote_publish(uint8_t release_request)
 {
@@ -123,60 +138,165 @@ static uint8_t remote_file_active(void) {
     return NULL != remote_io.pf_file_active && 0U != remote_io.pf_file_active();
 }
 
+static void remote_data_reset(void) {
+    s_remote_rx_kind      = REMOTE_RX_IDLE;
+    s_remote_rtu_rx.used  = 0U;
+    s_remote_file_rx.used = 0U;
+    proto_checkpoint_reset(&s_remote_checkpoint_rx);
+}
+
+static uint8_t remote_modbus_unit(uint8_t byte) {
+    return (REMOTE_MODEM_RTU_PV_UNIT == byte || REMOTE_MODEM_RTU_BMS_UNIT == byte);
+}
+
+static uint8_t remote_checkpoint_available(void) {
+    return (NULL != remote_io.pf_checkpoint && NULL != remote_io.pf_checkpoint_id);
+}
+
+static void remote_rx_prefix(uint8_t byte, uint8_t file_active) {
+    const uint8_t file_prefix = (NULL != remote_io.pf_file_receive && PROTO_FILE_MAGIC_0 == byte);
+    const uint8_t checkpoint_prefix = (0U == file_active && 0U != remote_checkpoint_available() &&
+                                       (PROTO_CHECKPOINT_DISCOVERY_ID == byte ||
+                                        remote_io.pf_checkpoint_id() == byte));
+    if (0U != file_prefix ||
+        (0U == file_active && (0U != remote_modbus_unit(byte) || 0U != checkpoint_prefix))) {
+        s_remote_rx_kind   = REMOTE_RX_PREFIX;
+        s_remote_rx_prefix = byte;
+    } else {
+        s_remote_rx_kind = REMOTE_RX_IDLE;
+    }
+}
+
+/* The first two bytes select the parser. Bytes inside a frame cannot start another protocol. */
+static void remote_rx_select(uint8_t byte, uint8_t file_active) {
+    const uint8_t first = s_remote_rx_prefix;
+    if (NULL != remote_io.pf_file_receive && PROTO_FILE_MAGIC_0 == first &&
+        PROTO_FILE_MAGIC_1 == byte) {
+        proto_file_frame_t frame = {0};
+        (void)proto_file_rx_feed(&s_remote_file_rx, first, &frame);
+        s_remote_rx_kind = REMOTE_RX_FILE;
+        return;
+    }
+    if (0U == file_active) {
+        if (NULL != remote_io.pf_modbus_read && 0U != remote_modbus_unit(first) &&
+            PROTO_MODBUS_READ_HOLDING == byte) {
+            s_remote_rtu_rx.data[0U] = first;
+            s_remote_rtu_rx.used     = 1U;
+            s_remote_rx_kind         = REMOTE_RX_MODBUS;
+            return;
+        }
+        if (0U != remote_checkpoint_available() && byte >= PROTO_CHECKPOINT_VOICE_1 &&
+            byte <= PROTO_CHECKPOINT_FEATURES) {
+            const uint8_t id = remote_io.pf_checkpoint_id();
+            if (first == id ||
+                (PROTO_CHECKPOINT_DISCOVERY_ID == first && PROTO_CHECKPOINT_DEVICE_ID == byte)) {
+                proto_checkpoint_request_t request = {0};
+                s_remote_checkpoint_rx.device_id   = id;
+                (void)proto_checkpoint_feed(&s_remote_checkpoint_rx, first, &request);
+                s_remote_rx_kind = REMOTE_RX_CHECKPOINT;
+                return;
+            }
+        }
+    }
+    /* A rejected prefix may be followed directly by the next frame's first byte. */
+    remote_rx_prefix(byte, file_active);
+}
+
+static platform_err_t
+remote_checkpoint_send(void *p_context, const uint8_t *p_data, uint16_t size) {
+    remote_last_request_error = remote_modem_service_data_send(p_context, p_data, size,
+                                                               plat_tick_get_ms());
+    return remote_last_request_error;
+}
+
 static void remote_data_receive(const uint8_t *p_data, uint16_t size, uint32_t now_ms) {
     if (0U == remote_modem_service_data_ready(&remote_service.status) ||
         0U == remote_service.status.connected) {
-        s_remote_rtu_rx.used = 0U;
-        s_remote_file_rx.used = 0U;
+        remote_data_reset();
         return;
     }
     if (NULL == p_data || 0U == size) {
         return;
     }
-    if ((now_ms - s_remote_rtu_last_rx_ms) >= REMOTE_RTU_RX_TIMEOUT_MS ||
+    if (now_ms - s_remote_last_rx_ms >= REMOTE_FRAME_RX_TIMEOUT_MS ||
         0U == s_remote_link_connected) {
-        s_remote_rtu_rx.used = 0U;
-        s_remote_file_rx.used = 0U;
+        remote_data_reset();
     }
-    s_remote_rtu_last_rx_ms = now_ms;
+    s_remote_last_rx_ms = now_ms;
 
-    const uint8_t file_active = remote_file_active();
+    uint8_t file_active = remote_file_active();
     for (uint16_t i = 0U; i < size; ++i) {
-        if (NULL != remote_io.pf_file_receive) {
-            proto_file_frame_t file_frame = {0};
-            const uint16_t previous = s_remote_file_rx.used;
-            if (0U != proto_file_rx_feed(&s_remote_file_rx, p_data[i], &file_frame)) {
-                remote_io.pf_file_receive(&file_frame);
-                s_remote_rtu_rx.used = 0U;
-                continue;
-            }
-            if (previous >= 4U || s_remote_file_rx.used >= 4U || 0U != file_active) {
-                s_remote_rtu_rx.used = 0U;
-                continue;
-            }
-        }
-        if (NULL == remote_io.pf_modbus_read) {
+        const uint8_t byte = p_data[i];
+        if (REMOTE_RX_IDLE == s_remote_rx_kind) {
+            remote_rx_prefix(byte, file_active);
             continue;
         }
-        const size_t reply_size = remote_modem_service_rtu_feed(&s_remote_rtu_rx, p_data[i],
-                                                                remote_io.pf_modbus_read,
-                                                                remote_io.p_context,
-                                                                s_remote_rtu_tx,
-                                                                sizeof(s_remote_rtu_tx) /
-                                                                    sizeof(s_remote_rtu_tx[0U]));
-        if (0U != reply_size) {
-            s_remote_file_rx.used = 0U;
-            const platform_err_t result = remote_modem_service_data_send(&remote_service,
-                                                                         (const uint8_t *)
-                                                                             s_remote_rtu_tx,
-                                                                         (uint16_t)reply_size,
-                                                                         plat_tick_get_ms());
-            remote_last_request_error   = result;
-            if (PLATFORM_ERR_OK != result) {
-                s_remote_rtu_rx.used = 0U;
-                plat_log_w("4G Modbus reply failed, ret=%d", (int32_t)result);
-                return;
+        if (REMOTE_RX_PREFIX == s_remote_rx_kind) {
+            remote_rx_select(byte, file_active);
+        }
+
+        switch (s_remote_rx_kind) {
+            case REMOTE_RX_FILE: {
+                proto_file_frame_t frame = {0};
+                if (0U != proto_file_rx_feed(&s_remote_file_rx, byte, &frame)) {
+                    remote_io.pf_file_receive(&frame);
+                    file_active      = remote_file_active();
+                    s_remote_rx_kind = REMOTE_RX_IDLE;
+                } else if (s_remote_file_rx.used <= 1U) {
+                    s_remote_rx_kind = REMOTE_RX_IDLE;
+                    if (1U == s_remote_file_rx.used) {
+                        remote_rx_prefix(byte, file_active);
+                    }
+                    s_remote_file_rx.used = 0U;
+                }
+                break;
             }
+            case REMOTE_RX_MODBUS: {
+                const uint8_t previous = s_remote_rtu_rx.used;
+                const size_t
+                    reply_size = remote_modem_service_rtu_feed(&s_remote_rtu_rx, byte,
+                                                               remote_io.pf_modbus_read,
+                                                               remote_io.p_context, s_remote_rtu_tx,
+                                                               sizeof(s_remote_rtu_tx) /
+                                                                   sizeof(s_remote_rtu_tx[0U]));
+                if (previous + 1U == PROTO_MODBUS_READ_REQUEST_SIZE) {
+                    s_remote_rx_kind     = REMOTE_RX_IDLE;
+                    s_remote_rtu_rx.used = 0U;
+                }
+                if (0U != reply_size) {
+                    const platform_err_t tx   = remote_modem_service_data_send(&remote_service,
+                                                                               (const uint8_t *)
+                                                                                   s_remote_rtu_tx,
+                                                                               (uint16_t)reply_size,
+                                                                               plat_tick_get_ms());
+                    remote_last_request_error = tx;
+                    if (PLATFORM_ERR_OK != tx) {
+                        plat_log_w("4G Modbus reply failed, ret=%d", (int)tx);
+                        remote_data_reset();
+                        return;
+                    }
+                }
+                break;
+            }
+            case REMOTE_RX_CHECKPOINT: {
+                proto_checkpoint_request_t request = {0};
+                const proto_checkpoint_result_t
+                    result = proto_checkpoint_feed(&s_remote_checkpoint_rx, byte, &request);
+                if (PROTO_CHECKPOINT_MORE != result) {
+                    s_remote_rx_kind = REMOTE_RX_IDLE;
+                }
+                if (PROTO_CHECKPOINT_FRAME == result || PROTO_CHECKPOINT_BAD_CHECKSUM == result) {
+                    remote_io.pf_checkpoint(&request, PROTO_CHECKPOINT_FRAME == result,
+                                            remote_checkpoint_send, &remote_service);
+                    if (0U == remote_modem_service_data_ready(&remote_service.status)) {
+                        remote_data_reset();
+                        return;
+                    }
+                }
+                break;
+            }
+            default:
+                break;
         }
     }
 }
@@ -280,6 +400,12 @@ platform_err_t remote_modem_app_init(const remote_modem_app_io_t *p_io)
     if(NULL != p_io)
     {
         remote_io = *p_io;
+    }
+    if (0U != remote_checkpoint_available() &&
+        0U == proto_checkpoint_init(&s_remote_checkpoint_rx, remote_io.pf_checkpoint_id(),
+                                    s_remote_checkpoint_payload,
+                                    sizeof(s_remote_checkpoint_payload))) {
+        return PLATFORM_ERR_PARAM;
     }
     remote_snapshot.modem.mode  = REMOTE_MODEM_MODE_CONFIGURATION;
     remote_snapshot.modem.stage = REMOTE_MODEM_STAGE_BOOT_WAIT;

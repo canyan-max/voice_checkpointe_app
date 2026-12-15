@@ -41,9 +41,17 @@ typedef struct COMM_PROTOCOL_MP3_STATUS_T {
 typedef platform_err_t (*comm_protocol_send_fn_t)(comm_protocol_reply_kind_t kind,
                                                   const uint8_t             *p_data,
                                                   uint16_t                   size);
+/* Return after transmission completes; the reply buffer is only borrowed. */
+typedef platform_err_t (*comm_checkpoint_send_fn_t)(void          *p_context,
+                                                    const uint8_t *p_data,
+                                                    uint16_t       size);
+typedef void (*comm_checkpoint_handle_fn_t)(const proto_checkpoint_request_t *p_request,
+                                            uint8_t                           checksum_ok,
+                                            comm_checkpoint_send_fn_t         pf_send,
+                                            void                             *p_send_context);
 
-/* Callbacks run in the transport owner's context. Copy any payload retained past the call. */
-typedef struct COMM_PROTOCOL_ACTIONS_T {
+/* Pure command dispatch; the caller supplies the App callbacks and synchronization. */
+typedef struct COMM_CHECKPOINT_ACTIONS_T {
     void *p_context;
     platform_err_t (*pf_voice_set)(void          *p_context,
                                    uint8_t        item_number,
@@ -61,9 +69,15 @@ typedef struct COMM_PROTOCOL_ACTIONS_T {
     platform_err_t (*pf_pir_item_set)(void *p_context, uint8_t item_number);
     platform_err_t (*pf_setting_get)(void *p_context, uint8_t command, uint8_t *p_value);
     platform_err_t (*pf_output_setting_set)(void *p_context, uint8_t command, uint8_t value);
-    void (*pf_device_id_changed)(void *p_context, uint8_t device_id);
+} comm_checkpoint_actions_t;
+
+typedef struct COMM_PROTOCOL_ACTIONS_T {
+    comm_checkpoint_handle_fn_t pf_checkpoint;
+    uint8_t (*pf_checkpoint_id)(void);
+    platform_err_t (*pf_mp3_stop)(void);
     platform_err_t (*pf_modem_config_request)(const uint8_t *p_id, uint16_t size);
     proto_modbus_read_fn_t pf_modbus_read;
+    void                  *p_modbus_context;
     proto_mp3_result_t (*pf_mp3_list)(uint8_t               offset,
                                       uint8_t               budget,
                                       uint8_t               entry_overhead,
@@ -87,7 +101,6 @@ typedef struct COMM_PROTOCOL_SERVICE_T {
 platform_err_t comm_protocol_service_init(comm_protocol_service_t       *p_service,
                                           const comm_protocol_actions_t *p_actions,
                                           comm_protocol_send_fn_t        pf_send,
-                                          uint8_t                        checkpoint_id,
                                           uint16_t                      *p_storage,
                                           uint16_t                       storage_words);
 void           comm_protocol_service_feed(comm_protocol_service_t *p_service,
@@ -96,6 +109,9 @@ void           comm_protocol_service_feed(comm_protocol_service_t *p_service,
 void           comm_protocol_service_reset(comm_protocol_service_t *p_service);
 uint32_t       comm_protocol_service_partial_size(const comm_protocol_service_t *p_service);
 uint8_t        comm_protocol_service_checkpoint_id(const comm_protocol_service_t *p_service);
+/* Dispatch a validated non-address command and return its legacy reply byte. */
+uint8_t comm_protocol_service_checkpoint_status(const comm_checkpoint_actions_t  *p_actions,
+                                                const proto_checkpoint_request_t *p_request);
 
 #ifdef __cplusplus
 }
