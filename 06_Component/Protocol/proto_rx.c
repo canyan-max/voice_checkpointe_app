@@ -47,6 +47,8 @@ uint8_t proto_rx_init(proto_rx_parser_t *p_parser,
     }
     p_parser->p_modbus_units    = NULL;
     p_parser->modbus_unit_count = 0U;
+    p_parser->mp3_size = 0U;
+    p_parser->mp3_total = 0U;
     p_parser->modbus_size       = 0U;
     p_parser->discarding        = 0U;
     return proto_checkpoint_init(&p_parser->checkpoint, checkpoint_id, p_storage, capacity);
@@ -64,6 +66,8 @@ void proto_rx_reset(proto_rx_parser_t *p_parser) {
     if (NULL != p_parser) {
         proto_checkpoint_reset(&p_parser->checkpoint);
         proto_config_reset(&p_parser->config);
+    p_parser->mp3_size = 0U;
+    p_parser->mp3_total = 0U;
         p_parser->modbus_size = 0U;
         p_parser->discarding  = 0U;
     }
@@ -74,7 +78,7 @@ uint32_t proto_rx_partial_size(const proto_rx_parser_t *p_parser) {
         return 0U;
     }
     return proto_checkpoint_partial_size(&p_parser->checkpoint) +
-           proto_config_partial_size(&p_parser->config) + p_parser->modbus_size;
+           proto_config_partial_size(&p_parser->config) + p_parser->modbus_size + p_parser->mp3_size;
 }
 
 uint8_t proto_rx_checkpoint_id_get(const proto_rx_parser_t *p_parser) {
@@ -95,6 +99,42 @@ proto_rx_feed(proto_rx_parser_t *p_parser, uint8_t byte, proto_rx_frame_t *p_fra
 
     if (0U != p_parser->discarding) {
         return PROTO_RX_MORE;
+    }
+    if (0U != p_parser->mp3_size ||
+        (g_proto_mp3_prefix[0U] == byte && 0U == proto_rx_partial_size(p_parser) &&
+         PROTO_MP3_FRAME_MAX <= p_parser->checkpoint.capacity)) {
+        uint8_t      *p_wire = p_parser->checkpoint.p_payload;
+        const uint8_t size   = p_parser->mp3_size;
+        if (size < PROTO_MP3_PREFIX_SIZE && byte != g_proto_mp3_prefix[size]) {
+            /* 'M' is also a legal checkpoint address. Replay it for M + legacy command. */
+            p_parser->mp3_size = 0U;
+            if (1U != size || p_parser->checkpoint.device_id != g_proto_mp3_prefix[0U] ||
+                PROTO_CHECKPOINT_MORE != proto_checkpoint_feed(&p_parser->checkpoint,
+                                                               g_proto_mp3_prefix[0U],
+                                                               &p_frame->checkpoint)) {
+                return discard_until_gap(p_parser, PROTO_RX_MORE);
+            }
+        } else {
+            if (size >= PROTO_MP3_FRAME_MAX) {
+                return discard_until_gap(p_parser, PROTO_RX_INVALID);
+            }
+            p_wire[size] = byte;
+            p_parser->mp3_size++;
+            if (PROTO_MP3_HEADER_SIZE == p_parser->mp3_size) {
+                p_parser->mp3_total = (uint8_t)proto_mp3_frame_size(p_wire, p_parser->mp3_size);
+                if (0U == p_parser->mp3_total) {
+                    return discard_until_gap(p_parser, PROTO_RX_INVALID);
+                }
+            }
+            if (p_parser->mp3_total != p_parser->mp3_size) {
+                return PROTO_RX_MORE;
+            }
+            const uint8_t total = p_parser->mp3_total;
+            p_parser->mp3_size  = 0U;
+            p_parser->mp3_total = 0U;
+            return (0U != proto_mp3_decode(p_wire, total, &p_frame->mp3)) ? PROTO_RX_MP3_FRAME
+                                                                          : PROTO_RX_INVALID;
+        }
     }
     if (0U != p_parser->modbus_size) {
         uint8_t *p_storage = p_parser->checkpoint.p_payload;

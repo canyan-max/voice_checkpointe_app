@@ -33,6 +33,7 @@
 #define AUDIO_IMPORT_MAX_IDS (128U)
 #define AUDIO_IMPORT_MAX_DELETE_IDS (32U)
 #define AUDIO_IMPORT_FREE_MARGIN_BYTES (16U * 1024U)
+#define AUDIO_IMPORT_CATALOG_LOCK_MS (100U)
 
 _Static_assert(1 == FF_LFN_UNICODE, "Audio import expects FatFs UTF-16 file names");
 _Static_assert(sizeof(FSIZE_t) <= sizeof(uint32_t), "Audio import expects 32-bit file sizes");
@@ -66,6 +67,12 @@ static audio_import_result_t      s_config_result;
 static audio_import_result_t      s_delete_result;
 static uint8_t                    s_config_data[CHECKPOINT_CONFIG_FILE_MAX_BYTES];
 static qspi_access_t              s_lock;
+/* Boot and the media worker are the only writers. Readers hold a short critical section. */
+static audio_catalog_t s_catalog;
+/* Cached title prefixes, in the same order as s_catalog.ids. */
+static audio_catalog_title_t      s_catalog_titles[AUDIO_CATALOG_MAX_TRACKS];
+static platform_err_t             s_catalog_result = PLATFORM_ERR_HW;
+static void                       audio_import_catalog_refresh(uint8_t log_titles);
 static audio_import_app_media_t   s_media;
 static FATFS                      s_fs;
 static DIR                        s_dir;
@@ -232,6 +239,15 @@ static void audio_import_complete(const char *p_status) {
     const FRESULT mount_ret = f_mount(NULL, s_drive, 0U);
     if (FR_OK != mount_ret) {
         plat_log_w("AUDIO_IMPORT unmount: ret=%u", (unsigned int)mount_ret);
+    }
+    if (0U != s_lock.pf_lock(AUDIO_IMPORT_CATALOG_LOCK_MS)) {
+        audio_import_catalog_refresh(0U);
+        s_lock.pf_unlock();
+    } else {
+        taskENTER_CRITICAL();
+        s_catalog_result = PLATFORM_ERR_HW;
+        taskEXIT_CRITICAL();
+        plat_log_w("AUDIO_CATALOG refresh_failed reason=lock_timeout");
     }
     s_media.pf_release();
     s_state                   = AUDIO_IMPORT_IDLE;
@@ -662,25 +678,17 @@ static void audio_import_cleanup_step(void) {
 
 /* exported functions ---------------------------------------------------------------------------*/
 
-static void audio_import_catalog_log_entry(const char *p_name, void *p_context) {
-    if (NULL == p_name || NULL == p_context || *p_name < '1' || *p_name > '9') {
-        return;
+static void audio_import_catalog_visit(const char *p_name, void *p_context) {
+    const uint32_t id         = audio_catalog_stored_id_get(p_name);
+    uint8_t       *p_overflow = p_context;
+    if (0U != id && NULL != p_overflow && 0U == audio_catalog_add(&s_catalog, id)) {
+        *p_overflow = 1U;
     }
+}
 
-    uint32_t    id      = 0U;
-    const char *p_digit = p_name;
-    while (*p_digit >= '0' && *p_digit <= '9') {
-        const uint32_t digit = (uint32_t)(*p_digit - '0');
-        if (id > (UINT32_MAX - digit) / 10U) {
-            return;
-        }
-        id = id * 10U + digit;
-        ++p_digit;
-    }
-    if (0 != strcmp(p_digit, ".mp3")) {
-        return;
-    }
-
+static void audio_import_catalog_title_read(size_t index, uint8_t log_title) {
+    const uint32_t id                     = s_catalog.ids[index];
+    s_catalog_titles[index].size          = 0U;
     char      path[sizeof(s_destination)] = {0};
     const int length = snprintf(path, sizeof(path), AUDIO_LIBRARY_TRACK_PATH_FORMAT,
                                 (unsigned long)id);
@@ -688,35 +696,90 @@ static void audio_import_catalog_log_entry(const char *p_name, void *p_context) 
         return;
     }
 
-    uint32_t *p_count    = p_context;
-    uint32_t  title_size = 0U;
-    ++(*p_count);
+    uint32_t title_size = 0U;
     const storage_filesystem_service_ret_t
         ret = storage_filesystem_service_attribute_read(path, AUDIO_IMPORT_TITLE_ATTR, s_title,
                                                         sizeof(s_title) - 1U, &title_size);
     if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret && 0U != title_size &&
         NULL == memchr(s_title, 0, title_size)) {
-        s_title[title_size] = 0U;
-        plat_log_i("AUDIO_CATALOG id=%lu title=%s", (unsigned long)id, (const char *)s_title);
-    } else {
+        audio_catalog_title_set(&s_catalog_titles[index], s_title, title_size);
+        if (0U != log_title) {
+            s_title[title_size] = 0U;
+            plat_log_i("AUDIO_CATALOG id=%lu title=%s", (unsigned long)id, (const char *)s_title);
+        }
+    } else if (0U != log_title) {
         plat_log_w("AUDIO_CATALOG id=%lu title unavailable: ret=%u bytes=%lu", (unsigned long)id,
                    (unsigned int)ret, (unsigned long)title_size);
     }
 }
 
-void audio_import_app_log_catalog(void) {
-    uint32_t count = 0U;
+static void audio_import_catalog_refresh(uint8_t log_titles) {
+    taskENTER_CRITICAL();
+    s_catalog_result = PLATFORM_ERR_BUSY;
+    taskEXIT_CRITICAL();
+    s_catalog.count  = 0U;
+    uint8_t overflow = 0U;
     const storage_filesystem_service_ret_t
-        ret = storage_filesystem_service_directory_visit_files(AUDIO_LIBRARY_DIRECTORY,
-                                                               audio_import_catalog_log_entry,
-                                                               &count);
-    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret ||
-        STORAGE_FILESYSTEM_SERVICE_RET_NOT_FOUND == ret) {
-        plat_log_i("AUDIO_CATALOG count=%lu", (unsigned long)count);
-    } else {
-        plat_log_w("AUDIO_CATALOG scan failed: ret=%u listed=%lu", (unsigned int)ret,
-                   (unsigned long)count);
+                  ret = storage_filesystem_service_directory_visit_files(AUDIO_LIBRARY_DIRECTORY,
+                                                                         audio_import_catalog_visit,
+                                                                         &overflow);
+    const uint8_t ready = (0U == overflow) && (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret ||
+                                               STORAGE_FILESYSTEM_SERVICE_RET_NOT_FOUND == ret);
+    if (0U != ready) {
+        for (size_t i = 0U; i < s_catalog.count; ++i) {
+            audio_import_catalog_title_read(i, log_titles);
+        }
     }
+    taskENTER_CRITICAL();
+    s_catalog_result = (0U != ready) ? PLATFORM_ERR_OK : PLATFORM_ERR_HW;
+    taskEXIT_CRITICAL();
+    if (0U != ready) {
+        plat_log_i("AUDIO_CATALOG count=%lu", (unsigned long)s_catalog.count);
+    } else {
+        plat_log_w("AUDIO_CATALOG scan_failed ret=%u overflow=%u", (unsigned int)ret,
+                   (unsigned int)overflow);
+    }
+}
+
+void audio_import_app_log_catalog(void) {
+    audio_import_catalog_refresh(1U);
+}
+
+platform_err_t
+audio_import_app_catalog_page(uint8_t offset, uint8_t budget, audio_catalog_page_t *p_page) {
+    if (NULL == p_page || 0U == budget) {
+        return PLATFORM_ERR_PARAM;
+    }
+    taskENTER_CRITICAL();
+    platform_err_t ret = s_catalog_result;
+    if (PLATFORM_ERR_OK == ret &&
+        0U == audio_catalog_page_get(&s_catalog, s_catalog_titles, offset, budget, p_page)) {
+        ret = PLATFORM_ERR_PARAM;
+    }
+    taskEXIT_CRITICAL();
+    return ret;
+}
+
+platform_err_t audio_import_app_catalog_check(uint32_t id) {
+    taskENTER_CRITICAL();
+    platform_err_t ret = s_catalog_result;
+    if (PLATFORM_ERR_OK == ret) {
+        size_t first = 0U;
+        size_t end   = s_catalog.count;
+        while (first < end) {
+            const size_t mid = first + (end - first) / 2U;
+            if (s_catalog.ids[mid] < id) {
+                first = mid + 1U;
+            } else {
+                end = mid;
+            }
+        }
+        if (first == s_catalog.count || (0U != id && s_catalog.ids[first] != id)) {
+            ret = PLATFORM_ERR_PARAM;
+        }
+    }
+    taskEXIT_CRITICAL();
+    return ret;
 }
 
 uint8_t audio_import_app_request(const qspi_access_t           *p_lock,
@@ -738,6 +801,9 @@ uint8_t audio_import_app_request(const qspi_access_t           *p_lock,
         return 0U;
     }
     s_media          = *p_source;
+    taskENTER_CRITICAL();
+    s_catalog_result = PLATFORM_ERR_BUSY;
+    taskEXIT_CRITICAL();
     s_drive[0U]      = (TCHAR)('0' + s_media.volume);
     s_drive[1U]      = ':';
     s_drive[2U]      = 0U;

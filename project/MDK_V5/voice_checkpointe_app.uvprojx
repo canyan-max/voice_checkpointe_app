@@ -908,6 +908,11 @@
               <FilePath>..\..\02_Service\audio_player_service.c</FilePath>
             </File>
             <File>
+              <FileName>audio_catalog_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\02_Service\audio_catalog_service.c</FilePath>
+            </File>
+            <File>
               <FileName>audio_volume_service.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\02_Service\audio_volume_service.c</FilePath>
@@ -1301,6 +1306,11 @@
               <FileName>proto_rx.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\06_Component\Protocol\proto_rx.c</FilePath>
+            </File>
+            <File>
+              <FileName>proto_mp3.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\06_Component\Protocol\proto_mp3.c</FilePath>
             </File>
             <File>
               <FileName>proto_modbus.c</FileName>

@@ -37,6 +37,27 @@ typedef enum AUDIO_PLAYBACK_ORIGIN_T {
     AUDIO_PLAYBACK_ORIGIN_NUM,
 } audio_playback_origin_t;
 
+typedef enum AUDIO_PLAYBACK_MODE_T {
+    AUDIO_PLAYBACK_MODE_NONE = 0U,
+    AUDIO_PLAYBACK_MODE_SINGLE,
+    AUDIO_PLAYBACK_MODE_LOOP,
+    AUDIO_PLAYBACK_MODE_SEQUENCE,
+} audio_playback_mode_t;
+
+typedef enum AUDIO_PLAYBACK_STATE_T {
+    AUDIO_PLAYBACK_IDLE = 0U,
+    AUDIO_PLAYBACK_PREPARING,
+    AUDIO_PLAYBACK_PLAYING,
+    AUDIO_PLAYBACK_STOPPING,
+    AUDIO_PLAYBACK_UNAVAILABLE,
+} audio_playback_state_t;
+
+typedef struct AUDIO_PLAYBACK_STATUS_T {
+    uint32_t track_id;
+    audio_playback_mode_t mode;
+    audio_playback_state_t state;
+} audio_playback_status_t;
+
 typedef struct AUDIO_PLAYBACK_VOICE_REQUEST_T {
     bsp_voice_synthesis_encoding_t  encoding;
     const uint8_t                  *p_text;
@@ -53,10 +74,9 @@ typedef struct AUDIO_PLAYBACK_VOICE_REQUEST_T {
 /* NULL disables QSPI playback. A supplied interface must outlive the audio tasks. */
 platform_err_t audio_playback_app_init(const qspi_access_t *p_storage_access);
 platform_err_t audio_playback_app_play(const audio_data_source_t *p_source);
-/* OK means the numbered LittleFS track was queued. The decoder opens it later. */
-platform_err_t audio_playback_app_play_stored(uint32_t track_id);
-platform_err_t audio_playback_app_play_stored_from(uint32_t                track_id,
-                                                   audio_playback_origin_t origin);
+/* Explicit remote play never displaces an active session. OK means queued. */
+platform_err_t audio_playback_app_play_control(audio_playback_mode_t mode, uint32_t track_id);
+audio_playback_status_t audio_playback_app_status_get(void);
 /* Built-in SD source: BUSY until card presence is confirmed, HW when absent.
  * OK means request enqueued; presence is checked again before startup. */
 platform_err_t audio_playback_app_play_default(void);
@@ -68,6 +88,7 @@ platform_err_t audio_playback_app_voice_request(const audio_playback_voice_reque
 platform_err_t audio_playback_app_voice_speak(bsp_voice_synthesis_encoding_t encoding,
                                               const uint8_t                 *p_text,
                                               uint16_t                       text_size);
+/* Queue a stop for normal playback and discard its pending restart or replacement. */
 platform_err_t audio_playback_app_stop(void);
 /* The board media flow owns this window. Stops normal playback asynchronously;
  * ready means the player has handled the stop and the decoder has released its source. */

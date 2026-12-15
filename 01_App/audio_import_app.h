@@ -14,16 +14,14 @@
 /* includes -------------------------------------------------------------------------------------*/
 #include <stdint.h>
 #include <stddef.h>
+#include "plat_error.h"
 #include "qspi_access_port.h"
+#include "audio_catalog_service.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif // end of __cplusplus
 /* define ---------------------------------------------------------------------------------------*/
-
-#define AUDIO_LIBRARY_DIRECTORY "/audio"
-#define AUDIO_LIBRARY_TRACK_PATH_FORMAT AUDIO_LIBRARY_DIRECTORY "/%lu.mp3"
-#define AUDIO_LIBRARY_TRACK_PATH_CAPACITY (sizeof(AUDIO_LIBRARY_DIRECTORY "/4294967295.mp3"))
 
 /* typedef --------------------------------------------------------------------------------------*/
 
@@ -57,6 +55,11 @@ typedef uint8_t (*audio_import_save_config_t)(const uint8_t *p_data, uint32_t si
 
 /* Startup only, after filesystem mount and before the media worker starts. */
 void audio_import_app_log_catalog(void);
+/* Read the RAM catalog without opening LittleFS. Offset at the end returns an empty page. */
+platform_err_t
+audio_import_app_catalog_page(uint8_t offset, uint8_t budget, audio_catalog_page_t *p_page);
+/* Zero checks for a nonempty catalog; PARAM indicates no matching track. */
+platform_err_t audio_import_app_catalog_check(uint32_t id);
 
 /* Called by the media worker. NULL media selects TF. Media and lock are copied;
  * the media name must remain valid for the batch. */

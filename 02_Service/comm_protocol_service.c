@@ -8,6 +8,7 @@
  */
 
 /* includes -------------------------------------------------------------------------------------*/
+#include <string.h>
 #include "comm_protocol_service.h"
 #include "plat_log.h"
 /* define ---------------------------------------------------------------------------------------*/
@@ -15,6 +16,14 @@
 #define COMM_RESERVED_ID_8 (0x08U)
 #define COMM_ACK_OK        (0xFFU)
 #define COMM_ACK_FAILED    (0x00U)
+
+#define COMM_MP3_LIST_HEADER_BYTES (3U)
+#define COMM_MP3_LIST_ENTRY_BYTES  (5U)
+#define COMM_MP3_LIST_ENTRY_BUDGET (PROTO_MP3_MAX_PAYLOAD - COMM_MP3_LIST_HEADER_BYTES)
+
+_Static_assert(COMM_MP3_LIST_ENTRY_BYTES + AUDIO_CATALOG_TITLE_MAX_BYTES <=
+                   COMM_MP3_LIST_ENTRY_BUDGET,
+               "MP3 title must fit on an empty page");
 
 /* typedef --------------------------------------------------------------------------------------*/
 
@@ -215,6 +224,116 @@ static void comm_modbus_handle(comm_protocol_service_t      *p_service,
     }
 }
 
+static void comm_mp3_put_id(uint8_t *p_data, uint32_t id) {
+    for (uint8_t i = 0U; i < 4U; ++i) {
+        p_data[i] = (uint8_t)(id >> (8U * i));
+    }
+}
+
+static proto_mp3_result_t comm_mp3_list_reply(const comm_protocol_actions_t *p_actions,
+                                              uint8_t                        offset,
+                                              uint8_t                       *p_payload,
+                                              uint8_t                       *p_size) {
+    audio_catalog_page_t     page   = {0};
+    const proto_mp3_result_t result = p_actions->pf_mp3_list(offset, COMM_MP3_LIST_ENTRY_BUDGET,
+                                                             &page);
+    if (PROTO_MP3_OK != result) {
+        return result;
+    }
+    if (page.count > AUDIO_CATALOG_PAGE_MAX_TRACKS || offset > page.total ||
+        page.count > page.total - offset || (0U == page.count && offset != page.total)) {
+        return PROTO_MP3_FAILED;
+    }
+
+    size_t size         = COMM_MP3_LIST_HEADER_BYTES;
+    size_t title_offset = 0U;
+    for (uint8_t i = 0U; i < page.count; ++i) {
+        const uint8_t title_size = page.title_sizes[i];
+        if (title_size > sizeof(page.titles) - title_offset ||
+            COMM_MP3_LIST_ENTRY_BYTES + title_size > PROTO_MP3_MAX_PAYLOAD - size) {
+            return PROTO_MP3_FAILED;
+        }
+        comm_mp3_put_id(&p_payload[size], page.ids[i]);
+        p_payload[size + 4U] = title_size;
+        size += COMM_MP3_LIST_ENTRY_BYTES;
+        memcpy(&p_payload[size], &page.titles[title_offset], title_size);
+        size += title_size;
+        title_offset += title_size;
+    }
+    p_payload[1U] = page.total;
+    p_payload[2U] = page.count;
+    *p_size       = (uint8_t)size;
+    return PROTO_MP3_OK;
+}
+
+static void comm_mp3_handle(comm_protocol_service_t *p_service,
+                            const proto_mp3_frame_t *p_request) {
+    if (p_request->id != proto_rx_checkpoint_id_get(&p_service->rx) ||
+        0U != (PROTO_MP3_RESPONSE_BIT & p_request->command) ||
+        NULL == p_service->actions.pf_mp3_status) {
+        return;
+    }
+    uint8_t            payload[PROTO_MP3_MAX_PAYLOAD] = {0};
+    uint8_t            size                           = 1U;
+    proto_mp3_result_t result                         = PROTO_MP3_INVALID;
+    switch (p_request->command) {
+        case PROTO_MP3_LIST:
+            if (1U == p_request->size && NULL != p_service->actions.pf_mp3_list) {
+                result = comm_mp3_list_reply(&p_service->actions, p_request->p_payload[0U], payload,
+                                             &size);
+            }
+            break;
+        case PROTO_MP3_STATUS:
+            if (0U == p_request->size) {
+                const comm_protocol_mp3_status_t status = p_service->actions.pf_mp3_status();
+                payload[1U]                             = (uint8_t)status.state;
+                payload[2U]                             = (uint8_t)status.mode;
+                comm_mp3_put_id(&payload[3U], status.track_id);
+                size   = 7U;
+                result = PROTO_MP3_OK;
+            }
+            break;
+        case PROTO_MP3_PLAY:
+            if (5U == p_request->size && NULL != p_service->actions.pf_mp3_play) {
+                const uint8_t *p_data = p_request->p_payload;
+                const uint32_t id   = (uint32_t)p_data[1U] | ((uint32_t)p_data[2U] << 8U) |
+                                      ((uint32_t)p_data[3U] << 16U) | ((uint32_t)p_data[4U] << 24U);
+                const uint8_t  mode = p_data[0U];
+                if (mode >= PROTO_MP3_MODE_SINGLE && mode <= PROTO_MP3_MODE_SEQUENCE &&
+                    ((PROTO_MP3_MODE_SEQUENCE == mode) == (0U == id))) {
+                    result = p_service->actions.pf_mp3_play((proto_mp3_mode_t)mode, id);
+                }
+            }
+            break;
+        case PROTO_MP3_STOP:
+            if (0U == p_request->size && NULL != p_service->actions.pf_stop) {
+                const platform_err_t ret = p_service->actions.pf_stop(p_service->actions.p_context);
+                result                   = (PLATFORM_ERR_OK == ret)     ? PROTO_MP3_OK
+                                           : (PLATFORM_ERR_BUSY == ret) ? PROTO_MP3_BUSY
+                                                                        : PROTO_MP3_FAILED;
+            }
+            break;
+        default:
+            break;
+    }
+    payload[0U]                      = (uint8_t)result;
+    const proto_mp3_frame_t response = {
+        .p_payload = payload,
+        .id        = p_request->id,
+        .command   = (uint8_t)(p_request->command | PROTO_MP3_RESPONSE_BIT),
+        .size      = size,
+    };
+    /* Parsing is complete. The RX buffer can now be reused for the synchronous reply. */
+    uint8_t     *p_wire = (uint8_t *)p_service->p_storage;
+    const size_t bytes  = proto_mp3_encode(&response, p_wire,
+                                           p_service->storage_words *
+                                               sizeof(p_service->p_storage[0U]));
+    if (0U == bytes ||
+        PLATFORM_ERR_OK != p_service->pf_send(COMM_PROTOCOL_REPLY_MP3, p_wire, (uint16_t)bytes)) {
+        plat_log_w("MP3_PROTO reply_failed cmd=%02X", (unsigned int)p_request->command);
+    }
+}
+
 /* exported functions ---------------------------------------------------------------------------*/
 void comm_protocol_service_feed(comm_protocol_service_t *p_service,
                                 const uint8_t           *p_data,
@@ -248,6 +367,9 @@ void comm_protocol_service_feed(comm_protocol_service_t *p_service,
             case PROTO_RX_MODBUS_READ_FRAME:
                 comm_modbus_handle(p_service, &frame.modbus);
                 break;
+            case PROTO_RX_MP3_FRAME:
+                comm_mp3_handle(p_service, &frame.mp3);
+                break;
             case PROTO_RX_INVALID:
                 invalid = 1U;
                 break;
@@ -276,6 +398,7 @@ platform_err_t comm_protocol_service_init(comm_protocol_service_t       *p_servi
     }
     const uint16_t storage_bytes = (uint16_t)(storage_words * sizeof(p_storage[0U]));
     if ((NULL != p_actions->pf_modbus_read && storage_bytes < PROTO_MODBUS_READ_MAX_REPLY) ||
+        (NULL != p_actions->pf_mp3_status && storage_bytes < PROTO_MP3_FRAME_MAX) ||
         0U == proto_rx_init(&p_service->rx, checkpoint_id, (uint8_t *)p_storage, storage_bytes)) {
         return PLATFORM_ERR_PARAM;
     }

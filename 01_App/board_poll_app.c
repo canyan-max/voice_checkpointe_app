@@ -45,14 +45,10 @@ static void board_poll_dispatch_key(uint8_t index, button_event_t event, uint32_
     if (BUTTON_EVENT_NONE == event || 0U != board_media_app_handle_key(index, event, now_ms)) {
         return;
     }
-    if (BUTTON_EVENT_DOUBLE_CLICK == event) {
-        const uint32_t       track_id = (BOARD_MEDIA_SW3_INDEX == index) ? 1U : 2U;
-        const platform_err_t ret      = audio_playback_app_play_stored(track_id);
-        if (PLATFORM_ERR_OK == ret) {
-            plat_log_i("Audio QSPI playback queued: id=%lu", (unsigned long)track_id);
-        } else {
-            plat_log_w("Audio QSPI playback not queued: id=%lu ret=%d", (unsigned long)track_id,
-                       (int)ret);
+    if (BUTTON_EVENT_DOUBLE_CLICK == event && BOARD_MEDIA_SW3_INDEX == index) {
+        const platform_err_t ret = audio_playback_app_stop();
+        if (PLATFORM_ERR_OK != ret) {
+            plat_log_w("BOARD stop_not_queued key=SW3 ret=%d", (int)ret);
         }
     } else if (BUTTON_EVENT_CLICK == event) {
         const int8_t         step = (BOARD_MEDIA_SW3_INDEX == index) ? -1 : 1;
@@ -192,7 +188,7 @@ uint8_t board_poll_app_start(void (*pf_pir_poll)(uint32_t now_ms)) {
     if (NULL == p_poll_task) {
         plat_log_i("Board keys: SW3/SW4 click=volume, "
                    "hold SW3=import, hold SW4=OTA (both stop playback)");
-        plat_log_i("Board keys: double-click SW3=QSPI MP3 id 1, SW4=id 2");
+        plat_log_i("BOARD double_click SW3=stop_playback");
         pf_poll_pir = pf_pir_poll;
         p_poll_task = xTaskCreateStatic(board_poll_task, "board_poll", BOARD_POLL_STACK_WORDS, NULL,
                                         tskIDLE_PRIORITY, s_task_stack, &s_task_tcb);

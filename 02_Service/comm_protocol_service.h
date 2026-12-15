@@ -16,6 +16,7 @@
 #include <stddef.h>
 #include "plat_error.h"
 #include "proto_rx.h"
+#include "audio_catalog_service.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,7 +28,14 @@ typedef enum COMM_PROTOCOL_REPLY_KIND_T {
     COMM_PROTOCOL_REPLY_CHECKPOINT = 0U,
     COMM_PROTOCOL_REPLY_CONFIG,
     COMM_PROTOCOL_REPLY_MODBUS,
+    COMM_PROTOCOL_REPLY_MP3,
 } comm_protocol_reply_kind_t;
+
+typedef struct COMM_PROTOCOL_MP3_STATUS_T {
+    uint32_t track_id;
+    proto_mp3_state_t state;
+    proto_mp3_mode_t mode;
+} comm_protocol_mp3_status_t;
 
 /* Send or copy the borrowed data before returning. Return the actual send result. */
 typedef platform_err_t (*comm_protocol_send_fn_t)(comm_protocol_reply_kind_t kind,
@@ -56,6 +64,9 @@ typedef struct COMM_PROTOCOL_ACTIONS_T {
     void (*pf_device_id_changed)(void *p_context, uint8_t device_id);
     platform_err_t (*pf_modem_config_request)(const uint8_t *p_id, uint16_t size);
     proto_modbus_read_fn_t pf_modbus_read;
+    proto_mp3_result_t (*pf_mp3_list)(uint8_t offset, uint8_t budget, audio_catalog_page_t *p_page);
+    comm_protocol_mp3_status_t (*pf_mp3_status)(void);
+    proto_mp3_result_t (*pf_mp3_play)(proto_mp3_mode_t mode, uint32_t id);
 } comm_protocol_actions_t;
 
 typedef struct COMM_PROTOCOL_SERVICE_T {

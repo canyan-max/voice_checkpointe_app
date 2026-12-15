@@ -17,6 +17,7 @@
 #include "proto_checkpoint.h"
 #include "proto_config.h"
 #include "proto_modbus.h"
+#include "proto_mp3.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,6 +34,7 @@ typedef enum PROTO_RX_RESULT_T {
     PROTO_RX_CONFIG_FRAME,
     PROTO_RX_CONFIG_INVALID,
     PROTO_RX_MODBUS_READ_FRAME,
+    PROTO_RX_MP3_FRAME,
 } proto_rx_result_t;
 
 typedef struct PROTO_RX_PARSER_T {
@@ -41,6 +43,8 @@ typedef struct PROTO_RX_PARSER_T {
     const uint8_t            *p_modbus_units;
     uint8_t                   modbus_unit_count;
     uint8_t                   modbus_size;
+    uint8_t                   mp3_size;
+    uint8_t                   mp3_total;
     uint8_t                   discarding;
 } proto_rx_parser_t;
 
@@ -48,12 +52,13 @@ typedef union PROTO_RX_FRAME_T {
     proto_checkpoint_request_t checkpoint;
     proto_config_bytes_t       config;
     proto_modbus_request_t     modbus;
+    proto_mp3_frame_t          mp3;
 } proto_rx_frame_t;
 
 /* variables ------------------------------------------------------------------------------------*/
 
 /* function -------------------------------------------------------------------------------------*/
-/* The caller supplies one frame buffer, shared by all parsers, for the instance's lifetime. */
+/* One caller-owned buffer shared by all parsers. MP3 requires PROTO_MP3_FRAME_MAX bytes. */
 uint8_t proto_rx_init(proto_rx_parser_t *p_parser,
                       uint8_t            checkpoint_id,
                       uint8_t           *p_storage,

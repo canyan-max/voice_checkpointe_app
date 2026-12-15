@@ -11,6 +11,8 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "comm_app.h"
+#include "audio_import_app.h"
+#include "audio_playback_app.h"
 #include "plat_log.h"
 #include "plat_sys.h"
 
@@ -21,6 +23,7 @@
 #define COMM_PAYLOAD_BYTES         (512U)
 #define COMM_SLAVE_RX_QUIET_MS     (5U)   /* Confirm a gap using unchanged DMA progress. */
 #define COMM_TX_TIMEOUT_MS         (50U)
+#define COMM_MP3_TX_TIMEOUT_MS     (100U) /* Up to 48 bytes, 50 ms on the wire at 9600 8N1. */
 #define COMM_MODBUS_TX_TIMEOUT_MS  (350U) /* Up to 255 bytes at 9600 baud. */
 #define COMM_MODBUS_TURNAROUND_MS  (5U)   /* More than 3.5 characters at 9600 baud. */
 #define COMM_MASTER_SLOT_MS        (500U) /* Alternate stations; ~1 s per station. */
@@ -95,12 +98,81 @@ proto_modbus_read_result_t comm_app_energy_read(
 static platform_err_t
 comm_send_reply(comm_protocol_reply_kind_t kind, const uint8_t *p_data, uint16_t size) {
     uint32_t timeout_ms = COMM_TX_TIMEOUT_MS;
-    if (COMM_PROTOCOL_REPLY_MODBUS == kind) {
+    if (COMM_PROTOCOL_REPLY_MODBUS == kind || COMM_PROTOCOL_REPLY_MP3 == kind) {
         /* The received chunk has no wire timestamp. Wait before driving RS485. */
         vTaskDelay(pdMS_TO_TICKS(COMM_MODBUS_TURNAROUND_MS) + 1U);
-        timeout_ms = COMM_MODBUS_TX_TIMEOUT_MS;
+        timeout_ms = (COMM_PROTOCOL_REPLY_MODBUS == kind) ? COMM_MODBUS_TX_TIMEOUT_MS
+                                                         : COMM_MP3_TX_TIMEOUT_MS;
     }
     return s_comm_io.pf_send(p_data, size, timeout_ms);
+}
+
+static proto_mp3_result_t comm_mp3_result(platform_err_t ret) {
+    switch (ret) {
+        case PLATFORM_ERR_OK:
+            return PROTO_MP3_OK;
+        case PLATFORM_ERR_PARAM:
+            return PROTO_MP3_INVALID;
+        case PLATFORM_ERR_BUSY:
+            return PROTO_MP3_BUSY;
+        default:
+            return PROTO_MP3_FAILED;
+    }
+}
+
+static proto_mp3_result_t
+comm_mp3_list(uint8_t offset, uint8_t budget, audio_catalog_page_t *p_page) {
+    return comm_mp3_result(audio_import_app_catalog_page(offset, budget, p_page));
+}
+
+static comm_protocol_mp3_status_t comm_mp3_status(void) {
+    static const proto_mp3_state_t s_states[] = {
+        [AUDIO_PLAYBACK_IDLE]        = PROTO_MP3_IDLE,
+        [AUDIO_PLAYBACK_PREPARING]   = PROTO_MP3_PREPARING,
+        [AUDIO_PLAYBACK_PLAYING]     = PROTO_MP3_PLAYING,
+        [AUDIO_PLAYBACK_STOPPING]    = PROTO_MP3_STOPPING,
+        [AUDIO_PLAYBACK_UNAVAILABLE] = PROTO_MP3_UNAVAILABLE,
+    };
+    static const proto_mp3_mode_t s_modes[] = {
+        [AUDIO_PLAYBACK_MODE_NONE]     = PROTO_MP3_MODE_NONE,
+        [AUDIO_PLAYBACK_MODE_SINGLE]   = PROTO_MP3_MODE_SINGLE,
+        [AUDIO_PLAYBACK_MODE_LOOP]     = PROTO_MP3_MODE_LOOP,
+        [AUDIO_PLAYBACK_MODE_SEQUENCE] = PROTO_MP3_MODE_SEQUENCE,
+    };
+    const audio_playback_status_t status = audio_playback_app_status_get();
+    return (comm_protocol_mp3_status_t){
+        .track_id = status.track_id,
+        .state    = ((size_t)status.state < sizeof(s_states) / sizeof(s_states[0U]))
+                        ? s_states[status.state]
+                        : PROTO_MP3_UNAVAILABLE,
+        .mode = ((size_t)status.mode < sizeof(s_modes) / sizeof(s_modes[0U])) ? s_modes[status.mode]
+                                                                              : PROTO_MP3_MODE_NONE,
+    };
+}
+
+static proto_mp3_result_t comm_mp3_play(proto_mp3_mode_t mode, uint32_t id) {
+    audio_playback_mode_t player_mode = AUDIO_PLAYBACK_MODE_NONE;
+    switch (mode) {
+        case PROTO_MP3_MODE_SINGLE:
+            player_mode = AUDIO_PLAYBACK_MODE_SINGLE;
+            break;
+        case PROTO_MP3_MODE_LOOP:
+            player_mode = AUDIO_PLAYBACK_MODE_LOOP;
+            break;
+        case PROTO_MP3_MODE_SEQUENCE:
+            player_mode = AUDIO_PLAYBACK_MODE_SEQUENCE;
+            break;
+        default:
+            return PROTO_MP3_INVALID;
+    }
+    const platform_err_t ret = audio_import_app_catalog_check(id);
+    if (PLATFORM_ERR_PARAM == ret) {
+        return PROTO_MP3_NOT_FOUND;
+    }
+    if (PLATFORM_ERR_OK != ret) {
+        return comm_mp3_result(ret);
+    }
+    return comm_mp3_result(audio_playback_app_play_control(player_mode, id));
 }
 
 static void comm_master_finish(comm_master_result_t result, int detail, uint32_t now_ms) {
@@ -327,6 +399,9 @@ platform_err_t comm_app_init(const comm_app_io_t           *p_io,
 
     comm_protocol_actions_t actions = *p_actions;
     actions.pf_modbus_read          = comm_app_energy_read;
+    actions.pf_mp3_list             = comm_mp3_list;
+    actions.pf_mp3_status           = comm_mp3_status;
+    actions.pf_mp3_play             = comm_mp3_play;
     platform_err_t ret = comm_protocol_service_init(&s_protocol, &actions, comm_send_reply,
                                                     initial_device_id, s_comm_storage,
                                                     sizeof(s_comm_storage) /
