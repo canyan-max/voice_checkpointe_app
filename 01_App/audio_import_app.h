@@ -56,8 +56,10 @@ typedef uint8_t (*audio_import_save_config_t)(const uint8_t *p_data, uint32_t si
 /* Startup only, after filesystem mount and before the media worker starts. */
 void audio_import_app_log_catalog(void);
 /* Read the RAM catalog without opening LittleFS. Offset at the end returns an empty page. */
-platform_err_t
-audio_import_app_catalog_page(uint8_t offset, uint8_t budget, audio_catalog_page_t *p_page);
+platform_err_t audio_import_app_catalog_page(uint8_t               offset,
+                                             uint8_t               budget,
+                                             uint8_t               entry_overhead,
+                                             audio_catalog_page_t *p_page);
 /* Zero checks for a nonempty catalog; PARAM indicates no matching track. */
 platform_err_t audio_import_app_catalog_check(uint32_t id);
 

@@ -120,9 +120,11 @@ static proto_mp3_result_t comm_mp3_result(platform_err_t ret) {
     }
 }
 
-static proto_mp3_result_t
-comm_mp3_list(uint8_t offset, uint8_t budget, audio_catalog_page_t *p_page) {
-    return comm_mp3_result(audio_import_app_catalog_page(offset, budget, p_page));
+static proto_mp3_result_t comm_mp3_list(uint8_t               offset,
+                                        uint8_t               budget,
+                                        uint8_t               entry_overhead,
+                                        audio_catalog_page_t *p_page) {
+    return comm_mp3_result(audio_import_app_catalog_page(offset, budget, entry_overhead, p_page));
 }
 
 static comm_protocol_mp3_status_t comm_mp3_status(void) {

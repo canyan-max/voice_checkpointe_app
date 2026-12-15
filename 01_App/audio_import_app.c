@@ -745,15 +745,17 @@ void audio_import_app_log_catalog(void) {
     audio_import_catalog_refresh(1U);
 }
 
-platform_err_t
-audio_import_app_catalog_page(uint8_t offset, uint8_t budget, audio_catalog_page_t *p_page) {
+platform_err_t audio_import_app_catalog_page(uint8_t               offset,
+                                             uint8_t               budget,
+                                             uint8_t               entry_overhead,
+                                             audio_catalog_page_t *p_page) {
     if (NULL == p_page || 0U == budget) {
         return PLATFORM_ERR_PARAM;
     }
     taskENTER_CRITICAL();
     platform_err_t ret = s_catalog_result;
-    if (PLATFORM_ERR_OK == ret &&
-        0U == audio_catalog_page_get(&s_catalog, s_catalog_titles, offset, budget, p_page)) {
+    if (PLATFORM_ERR_OK == ret && 0U == audio_catalog_page_get(&s_catalog, s_catalog_titles, offset,
+                                                               budget, entry_overhead, p_page)) {
         ret = PLATFORM_ERR_PARAM;
     }
     taskEXIT_CRITICAL();

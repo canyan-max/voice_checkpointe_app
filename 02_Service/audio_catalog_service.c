@@ -106,6 +106,7 @@ uint8_t audio_catalog_page_get(const audio_catalog_t       *p_catalog,
                                const audio_catalog_title_t *p_titles,
                                uint8_t                      offset,
                                uint8_t                      budget,
+                               uint8_t                      entry_overhead,
                                audio_catalog_page_t        *p_page) {
     if (NULL == p_catalog || NULL == p_titles || NULL == p_page ||
         p_catalog->count > AUDIO_CATALOG_MAX_TRACKS || offset > p_catalog->count) {
@@ -117,7 +118,7 @@ uint8_t audio_catalog_page_get(const audio_catalog_t       *p_catalog,
     for (size_t i = offset; i < p_catalog->count && p_page->count < AUDIO_CATALOG_PAGE_MAX_TRACKS;
          ++i) {
         const size_t title_size = p_titles[i].size;
-        const size_t entry_size = 5U + title_size;
+        const size_t entry_size = entry_overhead + title_size;
         if (entry_size > budget || title_size > sizeof(p_page->titles) - title_offset) {
             break;
         }

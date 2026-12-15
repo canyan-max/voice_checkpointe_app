@@ -58,9 +58,13 @@ uint32_t audio_catalog_stored_id_get(const char *p_name);
 uint8_t audio_catalog_add(audio_catalog_t *p_catalog, uint32_t id);
 /* Cache up to 32 bytes, stopping before a partial or invalid UTF-8 character. */
 void audio_catalog_title_set(audio_catalog_title_t *p_title, const uint8_t *p_text, size_t size);
-/* Fit whole entries into a byte budget, charging five bytes plus the title for each entry. */
-uint8_t audio_catalog_page_get(const audio_catalog_t *p_catalog, const audio_catalog_title_t *p_titles,
-                               uint8_t offset, uint8_t budget, audio_catalog_page_t *p_page);
+/* Fit whole entries into a byte budget. Each costs entry_overhead plus its title size. */
+uint8_t audio_catalog_page_get(const audio_catalog_t       *p_catalog,
+                               const audio_catalog_title_t *p_titles,
+                               uint8_t                      offset,
+                               uint8_t                      budget,
+                               uint8_t                      entry_overhead,
+                               audio_catalog_page_t        *p_page);
 
 #ifdef __cplusplus
 }

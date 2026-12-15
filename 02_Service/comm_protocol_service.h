@@ -64,7 +64,10 @@ typedef struct COMM_PROTOCOL_ACTIONS_T {
     void (*pf_device_id_changed)(void *p_context, uint8_t device_id);
     platform_err_t (*pf_modem_config_request)(const uint8_t *p_id, uint16_t size);
     proto_modbus_read_fn_t pf_modbus_read;
-    proto_mp3_result_t (*pf_mp3_list)(uint8_t offset, uint8_t budget, audio_catalog_page_t *p_page);
+    proto_mp3_result_t (*pf_mp3_list)(uint8_t               offset,
+                                      uint8_t               budget,
+                                      uint8_t               entry_overhead,
+                                      audio_catalog_page_t *p_page);
     comm_protocol_mp3_status_t (*pf_mp3_status)(void);
     proto_mp3_result_t (*pf_mp3_play)(proto_mp3_mode_t mode, uint32_t id);
 } comm_protocol_actions_t;

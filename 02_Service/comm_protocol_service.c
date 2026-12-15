@@ -236,7 +236,7 @@ static proto_mp3_result_t comm_mp3_list_reply(const comm_protocol_actions_t *p_a
                                               uint8_t                       *p_size) {
     audio_catalog_page_t     page   = {0};
     const proto_mp3_result_t result = p_actions->pf_mp3_list(offset, COMM_MP3_LIST_ENTRY_BUDGET,
-                                                             &page);
+                                                             COMM_MP3_LIST_ENTRY_BYTES, &page);
     if (PROTO_MP3_OK != result) {
         return result;
     }
