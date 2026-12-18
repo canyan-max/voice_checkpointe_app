@@ -194,6 +194,20 @@ vtx316_ret_t vtx316_busy_get(vtx316_device_t *p_device,
     return ret;
 }
 
+vtx316_ret_t vtx316_idle_confirm(vtx316_device_t *p_device) {
+    uint8_t            is_busy = 0U;
+    const vtx316_ret_t ret     = vtx316_busy_get(p_device, &is_busy);
+    if (VTX316_RET_OK != ret) {
+        return ret;
+    }
+    if (0U != is_busy) {
+        return VTX316_RET_BUSY;
+    }
+    p_device->active_command = VTX316_COMMAND_NONE;
+    p_device->state          = VTX316_STATE_IDLE;
+    return VTX316_RET_OK;
+}
+
 vtx316_ret_t vtx316_response_process(vtx316_device_t *p_device,
                                      const uint8_t   *p_data,
                                      uint16_t         size,

@@ -18,7 +18,6 @@
 
 /* define -------------------------------------------------------------------*/
 #define HUB_DISPLAY_APP_ROW_PERIOD_MS       (5U)
-#define HUB_DISPLAY_APP_FINISH_STEP_FRAMES  (3U)
 #define HUB_DISPLAY_APP_FONT_READ_TIMEOUT_MS (100U)
 #define HUB_DISPLAY_APP_TEXT_MAX_BYTES       (512U)
 
@@ -221,46 +220,34 @@ platform_err_t hub_display_app_show_gbk(const uint8_t         *p_text,
     return PLATFORM_ERR_OK;
 }
 
-platform_err_t hub_display_app_finish_scroll(
-    hub_display_app_finish_callback_t callback,
-    void                             *p_context)
-{
-    if(0U == hub_display_app_initialized)
-    {
+platform_err_t hub_display_app_finish_scroll(hub_display_app_finish_callback_t callback,
+                                             void                             *p_context) {
+    if (0U == hub_display_app_initialized) {
         return PLATFORM_ERR_HW;
     }
-    if(0U == hub_display_app_visible)
-    {
-        if(NULL != callback)
-        {
+    if (pdPASS != xSemaphoreTake(hub_display_app_mutex, portMAX_DELAY)) {
+        return PLATFORM_ERR_HW;
+    }
+    if (0U == hub_display_app_visible) {
+        (void)xSemaphoreGive(hub_display_app_mutex);
+        if (NULL != callback) {
             callback(p_context);
         }
         return PLATFORM_ERR_OK;
     }
 
-    if(pdPASS != xSemaphoreTake(hub_display_app_mutex, portMAX_DELAY))
-    {
-        return PLATFORM_ERR_HW;
-    }
-    if(PLATFORM_ERR_OK != hub_display_service_scroll_cycle_count_get(
-            &hub_display_app_service,
-            &hub_display_app_finish_start_cycle))
-    {
+    if (PLATFORM_ERR_OK !=
+        hub_display_service_scroll_cycle_count_get(&hub_display_app_service,
+                                                   &hub_display_app_finish_start_cycle)) {
         (void)xSemaphoreGive(hub_display_app_mutex);
         return PLATFORM_ERR_HW;
     }
-    if(PLATFORM_ERR_OK != hub_display_service_scroll_step_frames_set(
-            &hub_display_app_service,
-            HUB_DISPLAY_APP_FINISH_STEP_FRAMES))
-    {
-        (void)xSemaphoreGive(hub_display_app_mutex);
-        return PLATFORM_ERR_HW;
-    }
-    (void)xSemaphoreGive(hub_display_app_mutex);
 
+    /* Let the current scroll cycle finish at its existing speed. */
     hub_display_app_finish_callback = callback;
-    hub_display_app_finish_context = p_context;
-    hub_display_app_finish_pending = 1U;
+    hub_display_app_finish_context  = p_context;
+    hub_display_app_finish_pending  = 1U;
+    (void)xSemaphoreGive(hub_display_app_mutex);
     return PLATFORM_ERR_OK;
 }
 

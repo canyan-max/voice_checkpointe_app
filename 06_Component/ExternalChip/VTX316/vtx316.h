@@ -113,6 +113,9 @@ vtx316_ret_t vtx316_status_request(vtx316_device_t *p_device, uint32_t timeout_m
 vtx316_ret_t vtx316_busy_get(vtx316_device_t *p_device,
                              uint8_t          *p_is_busy);
 
+/* After STOP or an observed BUSY cycle, synchronize command state to R/B. */
+vtx316_ret_t vtx316_idle_confirm(vtx316_device_t *p_device);
+
 /**
  * @brief Consume bytes returned by the chip and update its state.
  * @param p_event Receives ORed VTX316_EVENT_* flags found in this data block.

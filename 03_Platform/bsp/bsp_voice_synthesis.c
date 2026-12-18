@@ -295,6 +295,14 @@ platform_err_t bsp_voice_synthesis_busy_get(uint8_t *p_is_busy)
         vtx316_busy_get(&vtx316_device, p_is_busy));
 }
 
+platform_err_t bsp_voice_synthesis_idle_confirm(void) {
+    const platform_err_t ret = bsp_voice_synthesis_ready_check();
+    if (PLATFORM_ERR_OK != ret) {
+        return ret;
+    }
+    return bsp_voice_synthesis_ret_map(vtx316_idle_confirm(&vtx316_device));
+}
+
 platform_err_t bsp_voice_synthesis_poll(
     bsp_voice_synthesis_event_t *p_event)
 {

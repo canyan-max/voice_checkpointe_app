@@ -363,7 +363,9 @@ void checkpoint_runtime_pir_poll(uint32_t now_ms) {
     s_pir_edge_consumed                         = pf_pir_edge_count();
     taskEXIT_CRITICAL();
 
-    if (pir_trigger_service_accept_edge(&p_snapshot->trigger, s_pir_edge_consumed, now_ms)) {
+    /* Consume busy edges without extending the PIR trigger interval. */
+    if (AUDIO_PLAYBACK_IDLE == audio_playback_app_status_get().state &&
+        pir_trigger_service_accept_edge(&p_snapshot->trigger, s_pir_edge_consumed, now_ms)) {
         /* Playback copies the text before returning. Never replay a rejected request. */
         checkpoint_pir_play(p_snapshot);
     }

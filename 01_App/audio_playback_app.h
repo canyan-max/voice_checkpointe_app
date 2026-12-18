@@ -44,6 +44,7 @@ typedef enum AUDIO_PLAYBACK_MODE_T {
     AUDIO_PLAYBACK_MODE_SEQUENCE,
 } audio_playback_mode_t;
 
+/* State of the audio path. Captions and voice LEDs may outlast an audio session. */
 typedef enum AUDIO_PLAYBACK_STATE_T {
     AUDIO_PLAYBACK_IDLE = 0U,
     AUDIO_PLAYBACK_PREPARING,
@@ -74,16 +75,16 @@ typedef struct AUDIO_PLAYBACK_VOICE_REQUEST_T {
 /* NULL disables QSPI playback. A supplied interface must outlive the audio tasks. */
 platform_err_t audio_playback_app_init(const qspi_access_t *p_storage_access);
 platform_err_t audio_playback_app_play(const audio_data_source_t *p_source);
-/* Explicit remote play never displaces an active session. OK means queued. */
+/* COMM keeps the latest TTS/MP3 request. OK means submitted, not started. */
 platform_err_t audio_playback_app_play_control(audio_playback_mode_t mode, uint32_t track_id);
 audio_playback_status_t audio_playback_app_status_get(void);
 /* Built-in SD source: BUSY until card presence is confirmed, HW when absent.
  * OK means request enqueued; presence is checked again before startup. */
 platform_err_t audio_playback_app_play_default(void);
 /* Copies voice and caption text before returning. Zero caption size uses the
- * voice text as caption. 0 or 1 plays once; 2 to 16 repeats as
- * requested. OK means enqueued; the player task can still reject a busy or
- * failed start. */
+ * voice text as caption. 0 or 1 plays once; 2 to 16 repeats as requested.
+ * COMM replaces the pending COMM request and must leave pf_complete NULL.
+ * OK means submitted; the player task can still reject a busy or failed start. */
 platform_err_t audio_playback_app_voice_request(const audio_playback_voice_request_t *p_request);
 platform_err_t audio_playback_app_voice_speak(bsp_voice_synthesis_encoding_t encoding,
                                               const uint8_t                 *p_text,

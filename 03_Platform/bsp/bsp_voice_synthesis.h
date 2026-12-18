@@ -74,6 +74,9 @@ platform_err_t bsp_voice_synthesis_status_request(uint32_t timeout_ms);
 
 platform_err_t bsp_voice_synthesis_busy_get(uint8_t *p_is_busy);
 
+/* Confirm stopped playback from the hardware busy input and clear command state. */
+platform_err_t bsp_voice_synthesis_idle_confirm(void);
+
 /**
  * @brief Poll received voice synthesis bytes and report device events.
  * @param p_event Receives ORed BSP_VOICE_SYNTHESIS_EVENT_* flags.

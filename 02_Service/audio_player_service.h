@@ -84,9 +84,9 @@ platform_err_t audio_player_service_unmute(
 platform_err_t audio_player_service_voice_ready_poll(audio_player_service_t *p_service,
                                                      uint32_t probe_timeout_ms);
 
-/* After stopping TTS, require both the UART idle reply and the BUSY pin to clear. */
-platform_err_t audio_player_service_voice_handoff_poll(audio_player_service_t *p_service,
-                                                       uint32_t                probe_timeout_ms);
+/* After stopping TTS, wait the command gap before polling for hardware idle. */
+uint8_t        audio_player_service_voice_handoff_required(const audio_player_service_t *p_service);
+platform_err_t audio_player_service_voice_handoff_poll(audio_player_service_t *p_service);
 
 /* Text remains owned by the caller until the whole request ends. */
 platform_err_t audio_player_service_voice_synthesis_start(
