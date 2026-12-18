@@ -13,15 +13,15 @@
 #include "hub_display_service.h"
 
 /* define -------------------------------------------------------------------*/
-#define HUB_DISPLAY_STAGING_SLOT_COUNT           5U
-#define HUB_DISPLAY_VISIBLE_SLOT_COUNT           4U
-#define HUB_DISPLAY_GLYPH_ROW_COUNT              16U
-#define HUB_DISPLAY_GLYPH_STRIDE_BITS            17U
-#define HUB_DISPLAY_OUTPUT_BYTE_BITS              8U
+#define HUB_DISPLAY_STAGING_SLOT_COUNT           (5U )
+#define HUB_DISPLAY_VISIBLE_SLOT_COUNT           (4U )
+#define HUB_DISPLAY_GLYPH_ROW_COUNT              (16U)
+#define HUB_DISPLAY_GLYPH_STRIDE_BITS            (17U)
+#define HUB_DISPLAY_OUTPUT_BYTE_BITS             (8U)
 #define HUB_DISPLAY_GLYPH_STEP_COUNT  HUB_DISPLAY_GLYPH_STRIDE_BITS
-#define HUB_DISPLAY_SCROLL_STEP_FRAMES_NORMAL     5U
-#define HUB_DISPLAY_ASCII_COLUMN_OFFSET            4U
-#define HUB_DISPLAY_GLYPH_CACHE_INDEX_INVALID  0xFFFFU
+#define HUB_DISPLAY_SCROLL_STEP_FRAMES_NORMAL    (3U) // 4U
+#define HUB_DISPLAY_ASCII_COLUMN_OFFSET          (4U)
+#define HUB_DISPLAY_GLYPH_CACHE_INDEX_INVALID  (0xFFFFU)
 
 /* private functions --------------------------------------------------------*/
 static void hub_display_service_glyph_cache_clear(
