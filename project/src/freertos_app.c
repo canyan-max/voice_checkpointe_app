@@ -14,6 +14,7 @@
 /* add user code begin private includes */
 #include "plat_log.h"
 #include "log_uart_port.h"
+#include "wifi_app.h"
 #include "bsp_edge_input.h"
 #include "board_media_app.h"
 #include "board_poll_app.h"
@@ -42,6 +43,7 @@
 /* add user code begin private define */
 #define START_MODEM_ENABLED                 (1U) /* Disable AT traffic for power measurements. */
 #define START_EEPROM_SLOT_BENCH             (0U) /* 1=half, 2=recover, 3=verify. */
+#define START_WIFI_ENABLED                  (1U) /* UART5 is owned by the Wi-Fi task. */
 
 /* add user code end private define */
 
@@ -291,7 +293,9 @@ void start_or_test_f(void *pvParameters)
   /* add user code end start_or_test_f 0 */
 
   /* add user code begin start_or_test_f 2 */
+#if !START_WIFI_ENABLED
   (void)board_log_start();
+#endif
   const platform_err_t i2c_ret = i2c_access_port_init();
   if (PLATFORM_ERR_OK != i2c_ret)
   {
@@ -333,6 +337,10 @@ void start_or_test_f(void *pvParameters)
   {
     plat_log_e("Board poll task unavailable");
   }
+
+#if START_WIFI_ENABLED
+  (void)wifi_app_start(); /* Startup result is available in the Wi-Fi debug snapshot. */
+#endif
 
   plat_log_i("Startup complete: stack_free=%lu words",
              (unsigned long)uxTaskGetStackHighWaterMark(NULL));

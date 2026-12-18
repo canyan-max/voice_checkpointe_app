@@ -8,6 +8,7 @@
  */
 
 /* includes -----------------------------------------------------------------*/
+#include <string.h>
 #include "FreeRTOS.h"
 #include "task.h"
 #include "comm_app.h"
@@ -15,6 +16,8 @@
 #include "audio_playback_app.h"
 #include "plat_log.h"
 #include "plat_sys.h"
+#include "remote_modem_app.h"
+#include "wifi_app.h"
 
 /* define -------------------------------------------------------------------*/
 #define COMM_STACK_WORDS           (768U)
@@ -22,6 +25,9 @@
 #define COMM_RX_CHUNK              (64U)
 #define COMM_PAYLOAD_BYTES         (512U)
 #define COMM_SLAVE_RX_QUIET_MS     (5U)   /* Confirm a gap using unchanged DMA progress. */
+#define COMM_CFG_BITS_PER_BYTE     (10U)  /* 8N1 */
+#define COMM_CFG_SLAVE_BAUD        (9600U)
+#define COMM_CFG_TX_MARGIN_MS      (25U)
 #define COMM_TX_TIMEOUT_MS         (50U)
 #define COMM_MP3_TX_TIMEOUT_MS     (100U) /* Up to 48 bytes, 50 ms on the wire at 9600 8N1. */
 #define COMM_MODBUS_TX_TIMEOUT_MS  (350U) /* Up to 255 bytes at 9600 baud. */
@@ -30,6 +36,13 @@
 #define COMM_MASTER_RESPONSE_MS    (350U)
 #define COMM_MASTER_TX_MS          (25U)  /* Eight characters at 9600 baud. */
 #define COMM_MASTER_REPLY_BYTES    (5U + 2U * ENERGY_BMS_REGISTER_COUNT)
+
+_Static_assert(PROTO_CONFIG_ACCESS_ID_BYTES == REMOTE_MODEM_ID_SIZE, "4G ID length mismatch");
+_Static_assert(PROTO_CONFIG_HOST_MAX == REMOTE_MODEM_HOST_MAX, "4G host length mismatch");
+_Static_assert(PROTO_CONFIG_IMEI_BYTES == REMOTE_MODEM_IMEI_SIZE &&
+                   PROTO_CONFIG_ICCID_BYTES == REMOTE_MODEM_ICCID_SIZE &&
+                   PROTO_CONFIG_IMSI_BYTES == REMOTE_MODEM_IMSI_SIZE,
+               "4G identity length mismatch");
 
 /* typedef ------------------------------------------------------------------*/
 typedef struct COMM_MASTER_T {
@@ -102,9 +115,63 @@ comm_send_reply(comm_protocol_reply_kind_t kind, const uint8_t *p_data, uint16_t
         /* The received chunk has no wire timestamp. Wait before driving RS485. */
         vTaskDelay(pdMS_TO_TICKS(COMM_MODBUS_TURNAROUND_MS) + 1U);
         timeout_ms = (COMM_PROTOCOL_REPLY_MODBUS == kind) ? COMM_MODBUS_TX_TIMEOUT_MS
-                                                         : COMM_MP3_TX_TIMEOUT_MS;
+                                                          : COMM_MP3_TX_TIMEOUT_MS;
+    }
+    if (COMM_PROTOCOL_REPLY_CONFIG == kind) {
+        const uint32_t wire_ms = ((uint32_t)size * COMM_CFG_BITS_PER_BYTE * 1000U +
+                                  COMM_CFG_SLAVE_BAUD - 1U) /
+                                 COMM_CFG_SLAVE_BAUD;
+        if (wire_ms + COMM_CFG_TX_MARGIN_MS > timeout_ms) {
+            timeout_ms = wire_ms + COMM_CFG_TX_MARGIN_MS;
+        }
     }
     return s_comm_io.pf_send(p_data, size, timeout_ms);
+}
+
+static platform_err_t comm_modem_config_get(proto_config_modem_t *p_config) {
+    if (NULL == p_config) {
+        return PLATFORM_ERR_PARAM;
+    }
+    remote_modem_config_t config = {0};
+    const platform_err_t  ret    = remote_modem_app_config_get(&config);
+    if (PLATFORM_ERR_OK == ret) {
+        if (0U == config.host_size || config.host_size >= sizeof(p_config->host)) {
+            return PLATFORM_ERR_HW;
+        }
+        memcpy(p_config->access_id, config.id, sizeof(config.id));
+        p_config->access_id[sizeof(config.id)] = '\0';
+        memcpy(p_config->host, config.host, config.host_size);
+        p_config->host[config.host_size] = '\0';
+        p_config->port                   = config.port;
+    }
+    return ret;
+}
+
+static platform_err_t comm_modem_identity_get(proto_config_modem_identity_t *p_identity) {
+    if (NULL == p_identity) {
+        return PLATFORM_ERR_PARAM;
+    }
+    remote_modem_identity_t identity = {0};
+    const platform_err_t    ret      = remote_modem_app_identity_get(&identity);
+    if (PLATFORM_ERR_OK == ret) {
+        memcpy(p_identity->imei, identity.imei, sizeof(identity.imei));
+        memcpy(p_identity->iccid, identity.iccid, sizeof(identity.iccid));
+        memcpy(p_identity->imsi, identity.imsi, sizeof(identity.imsi));
+    }
+    return ret;
+}
+
+static platform_err_t comm_wifi_config_get(proto_config_wifi_t *p_config) {
+    if (NULL == p_config) {
+        return PLATFORM_ERR_PARAM;
+    }
+    wifi_link_apcfg_t    config = {0};
+    const platform_err_t ret    = wifi_app_config_get(&config);
+    if (PLATFORM_ERR_OK == ret) {
+        memcpy(p_config->ssid, config.ssid, sizeof(config.ssid));
+        memcpy(p_config->password, config.password, sizeof(config.password));
+    }
+    return ret;
 }
 
 static platform_err_t comm_mp3_stop(void) {
@@ -391,6 +458,23 @@ platform_err_t comm_app_master_init(const comm_app_io_t *p_io) {
     return ret;
 }
 
+void comm_app_bind_board_actions(comm_protocol_actions_t *p_actions) {
+    if (NULL == p_actions) {
+        return;
+    }
+    p_actions->pf_modbus_read          = comm_app_energy_read;
+    p_actions->pf_modem_config_request = remote_modem_app_config_request;
+    p_actions->pf_modem_config_get     = comm_modem_config_get;
+    p_actions->pf_modem_identity_get   = comm_modem_identity_get;
+    p_actions->pf_wifi_config_get      = comm_wifi_config_get;
+    p_actions->pf_wifi_config_set      = wifi_app_config_set_request;
+    p_actions->pf_wifi_factory_reset   = wifi_app_factory_reset_request;
+    p_actions->pf_mp3_list             = comm_mp3_list;
+    p_actions->pf_mp3_status           = comm_mp3_status;
+    p_actions->pf_mp3_play             = comm_mp3_play;
+    p_actions->pf_mp3_stop             = comm_mp3_stop;
+}
+
 platform_err_t comm_app_init(const comm_app_io_t           *p_io,
                              const comm_protocol_actions_t *p_actions,
                              void (*pf_periodic)(void)) {
@@ -403,11 +487,7 @@ platform_err_t comm_app_init(const comm_app_io_t           *p_io,
     }
 
     comm_protocol_actions_t actions = *p_actions;
-    actions.pf_modbus_read          = comm_app_energy_read;
-    actions.pf_mp3_list             = comm_mp3_list;
-    actions.pf_mp3_status           = comm_mp3_status;
-    actions.pf_mp3_play             = comm_mp3_play;
-    actions.pf_mp3_stop             = comm_mp3_stop;
+    comm_app_bind_board_actions(&actions);
     platform_err_t ret = comm_protocol_service_init(&s_protocol, &actions, comm_send_reply,
                                                     s_comm_storage,
                                                     sizeof(s_comm_storage) /

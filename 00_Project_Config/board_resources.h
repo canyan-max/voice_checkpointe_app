@@ -52,6 +52,7 @@ extern "C"
 #define BOARD_GPIO_RS485_DIR         ((plat_gpio_id_t)38U)
 #define BOARD_GPIO_CAMERA_POWER_EN  ((plat_gpio_id_t)40U)
 #define BOARD_GPIO_RS485_MASTER_DIR ((plat_gpio_id_t)41U)
+#define BOARD_GPIO_WIFI_POWER_EN    ((plat_gpio_id_t)42U)
 
 /* GPIO inputs */
 #define BOARD_GPIO_TTS_R_B          ((plat_gpio_id_t)29U)
@@ -61,7 +62,7 @@ extern "C"
 #define BOARD_GPIO_KEY2             ((plat_gpio_id_t)34U)
 #define BOARD_GPIO_KEY3             ((plat_gpio_id_t)35U)
 #define BOARD_GPIO_TF_CD            ((plat_gpio_id_t)39U)
-#define BOARD_GPIO_RESOURCE_NUM     ((plat_gpio_id_t)42U)
+#define BOARD_GPIO_RESOURCE_NUM     ((plat_gpio_id_t)43U)
 
 #define BOARD_ADC_AUDIO_SENSE       ((plat_adc_id_t)0U)
 #define BOARD_ADC_INPUT_VOLTAGE     ((plat_adc_id_t)1U)
@@ -71,7 +72,7 @@ extern "C"
 #define BOARD_UART_RS485            ((plat_uart_id_t)1U)
 #define BOARD_UART_VTX316           ((plat_uart_id_t)2U)
 #define BOARD_UART_RS485_MASTER     ((plat_uart_id_t)3U)
-#define BOARD_UART_LOG              ((plat_uart_id_t)4U) /* TX only. */
+#define BOARD_UART_LOG              ((plat_uart_id_t)4U) /* Shared UART5 transport. */
 #define BOARD_UART_RESOURCE_NUM     ((plat_uart_id_t)5U)
 
 #define BOARD_I2S_AUDIO_OUTPUT      ((plat_i2s_id_t)0U)

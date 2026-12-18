@@ -32,9 +32,9 @@ typedef enum COMM_PROTOCOL_REPLY_KIND_T {
 } comm_protocol_reply_kind_t;
 
 typedef struct COMM_PROTOCOL_MP3_STATUS_T {
-    uint32_t track_id;
+    uint32_t          track_id;
     proto_mp3_state_t state;
-    proto_mp3_mode_t mode;
+    proto_mp3_mode_t  mode;
 } comm_protocol_mp3_status_t;
 
 /* Send or copy the borrowed data before returning. Return the actual send result. */
@@ -75,7 +75,15 @@ typedef struct COMM_PROTOCOL_ACTIONS_T {
     comm_checkpoint_handle_fn_t pf_checkpoint;
     uint8_t (*pf_checkpoint_id)(void);
     platform_err_t (*pf_mp3_stop)(void);
-    platform_err_t (*pf_modem_config_request)(const uint8_t *p_id, uint16_t size);
+    platform_err_t (*pf_modem_config_request)(const uint8_t *p_id,
+                                              uint16_t       size,
+                                              const char    *p_host,
+                                              uint16_t       port);
+    platform_err_t (*pf_wifi_config_set)(const char *p_ssid, const char *p_password);
+    platform_err_t (*pf_wifi_factory_reset)(void);
+    platform_err_t (*pf_modem_config_get)(proto_config_modem_t *p_config);
+    platform_err_t (*pf_modem_identity_get)(proto_config_modem_identity_t *p_identity);
+    platform_err_t (*pf_wifi_config_get)(proto_config_wifi_t *p_config);
     proto_modbus_read_fn_t pf_modbus_read;
     void                  *p_modbus_context;
     proto_mp3_result_t (*pf_mp3_list)(uint8_t               offset,
@@ -84,6 +92,7 @@ typedef struct COMM_PROTOCOL_ACTIONS_T {
                                       audio_catalog_page_t *p_page);
     comm_protocol_mp3_status_t (*pf_mp3_status)(void);
     proto_mp3_result_t (*pf_mp3_play)(proto_mp3_mode_t mode, uint32_t id);
+    proto_rx_recovery_t recovery; /* Zero keeps idle-gap recovery for RS485. */
 } comm_protocol_actions_t;
 
 typedef struct COMM_PROTOCOL_SERVICE_T {

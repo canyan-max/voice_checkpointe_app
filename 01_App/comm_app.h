@@ -44,6 +44,9 @@ platform_err_t comm_app_init(const comm_app_io_t           *p_io,
                              const comm_protocol_actions_t *p_actions,
                              void (*pf_periodic)(void));
 
+/* Bind shared board actions without accessing a port or starting the COMM task. */
+void comm_app_bind_board_actions(comm_protocol_actions_t *p_actions);
+
 /* Publish one complete sample from task context after a successful acquisition. */
 void comm_app_pv_publish(const energy_pv_sample_t *p_sample);
 void comm_app_bms_publish(const energy_bms_sample_t *p_sample);

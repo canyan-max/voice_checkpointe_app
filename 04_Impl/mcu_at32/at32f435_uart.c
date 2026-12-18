@@ -22,6 +22,7 @@
 #define AT32F435_UART_RS485_RX_SIZE       1024U
 #define AT32F435_UART_VTX316_RX_SIZE        64U
 #define AT32F435_UART_RS485_MASTER_RX_SIZE (256U) /* One complete Modbus RTU response. */
+#define AT32F435_UART_LOG_RX_SIZE         (256U)
 
 /* typedef ------------------------------------------------------------------*/
 typedef struct AT32F435_UART_RX_T
@@ -70,6 +71,7 @@ static uint32_t uart_vtx316_rx_storage[
     AT32F435_UART_VTX316_RX_SIZE / sizeof(uint32_t)];
 static uint32_t
     s_uart_rs485_master_rx_storage[AT32F435_UART_RS485_MASTER_RX_SIZE / sizeof(uint32_t)];
+static uint32_t s_uart_log_rx_storage[AT32F435_UART_LOG_RX_SIZE / sizeof(uint32_t)];
 
 static const at32f435_uart_cfg_t uart_cfg[BOARD_UART_RESOURCE_NUM] =
 {
@@ -118,7 +120,14 @@ static const at32f435_uart_cfg_t uart_cfg[BOARD_UART_RESOURCE_NUM] =
         AT32F435_UART_RS485_MASTER_RX_SIZE
     },
     [BOARD_UART_LOG] = {
-        .p_uart = BOARD_UART_LOG_INSTANCE
+        BOARD_UART_LOG_INSTANCE,
+        BOARD_UART_LOG_RX_DMA,
+        BOARD_UART_LOG_RX_DMA_GLOBAL,
+        BOARD_UART_LOG_RX_DMA_HALF,
+        BOARD_UART_LOG_RX_DMA_FULL,
+        BOARD_UART_LOG_RX_DMA_ERROR,
+        (uint8_t *)s_uart_log_rx_storage,
+        AT32F435_UART_LOG_RX_SIZE
     }
 };
 
@@ -418,7 +427,7 @@ platform_err_t plat_uart_receive_start(plat_uart_id_t id)
     p_rx->dma_last_pos = 0U;
     p_rx->is_started = 1U;
     dma_channel_enable(p_cfg->p_rx_dma, TRUE);
-    if (BOARD_UART_RS485_MASTER == id) {
+    if ((BOARD_UART_RS485_MASTER == id) || (BOARD_UART_LOG == id)) {
         /* Generated startup leaves this RX path off until its DMA storage is ready. */
         usart_flag_clear(p_cfg->p_uart,
                          USART_NERR_FLAG | USART_ROERR_FLAG | USART_FERR_FLAG | USART_IDLEF_FLAG);

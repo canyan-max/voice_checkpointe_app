@@ -14,6 +14,7 @@
 /* includes -------------------------------------------------------------------------------------*/
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 #include "proto_checkpoint.h"
 #include "proto_config.h"
 #include "proto_modbus.h"
@@ -37,6 +38,17 @@ typedef enum PROTO_RX_RESULT_T {
     PROTO_RX_MP3_FRAME,
 } proto_rx_result_t;
 
+typedef enum PROTO_RX_RECOVERY_T {
+    PROTO_RX_RECOVER_AT_GAP = 0U, /* A serial idle gap delimits a rejected request. */
+    PROTO_RX_RECOVER_IN_STREAM,   /* Resume scanning after a rejection on TCP. */
+} proto_rx_recovery_t;
+
+typedef struct PROTO_RX_OPTIONS_T {
+    proto_rx_recovery_t recovery;
+    bool                config_enabled;
+    bool                mp3_enabled;
+} proto_rx_options_t;
+
 typedef struct PROTO_RX_PARSER_T {
     proto_checkpoint_parser_t checkpoint;
     proto_config_parser_t     config;
@@ -46,6 +58,7 @@ typedef struct PROTO_RX_PARSER_T {
     uint8_t                   mp3_size;
     uint8_t                   mp3_total;
     uint8_t                   discarding;
+    proto_rx_options_t        options;
 } proto_rx_parser_t;
 
 typedef union PROTO_RX_FRAME_T {
@@ -58,11 +71,12 @@ typedef union PROTO_RX_FRAME_T {
 /* variables ------------------------------------------------------------------------------------*/
 
 /* function -------------------------------------------------------------------------------------*/
-/* One caller-owned buffer shared by all parsers. MP3 requires PROTO_MP3_FRAME_MAX bytes. */
+/* One caller-owned buffer shared by enabled parsers. Options are copied at init. */
 uint8_t proto_rx_init(proto_rx_parser_t *p_parser,
                       uint8_t            checkpoint_id,
                       uint8_t           *p_storage,
-                      uint16_t           capacity);
+                      uint16_t           capacity,
+                      proto_rx_options_t options);
 /* Optional Modbus unit list, set while idle. The list must outlive the instance. */
 void proto_rx_set_modbus_units(proto_rx_parser_t *p_parser, const uint8_t *p_units, uint8_t count);
 /* Report a receive error or a confirmed idle gap before feeding the next frame. */

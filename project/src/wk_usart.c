@@ -316,10 +316,17 @@ void wk_uart5_init(void)
   usart_receiver_enable(UART5, TRUE);
   usart_parity_selection_config(UART5, USART_PARITY_NONE);
 
+  usart_dma_receiver_enable(UART5, TRUE);
+
   usart_hardware_flow_control_set(UART5, USART_HARDWARE_FLOW_NONE);
 
-  /* add user code begin uart5_init 2 */
+  /* enable idle interrupt */
+  usart_interrupt_enable(UART5, USART_IDLE_INT, TRUE);
 
+  /* add user code begin uart5_init 2 */
+  /* Keep RX DMA and IDLE off until the driver has installed its real buffer. */
+  usart_interrupt_enable(UART5, USART_IDLE_INT, FALSE);
+  usart_dma_receiver_enable(UART5, FALSE);
   /* add user code end uart5_init 2 */
 
   usart_enable(UART5, TRUE);

@@ -32,8 +32,6 @@ static e27_d_ret_t remote_transmit(void          *p_context,
 {
     platform_err_t result;
     (void)p_context;
-    /* AT text can contain credentials or identifiers even when debugging. */
-    plat_log_d("4G AT TX bytes=%u", (unsigned int)size);
     result = plat_uart_send(BOARD_UART_REMOTE_4G, p_data, size, timeout_ms);
     if(PLATFORM_ERR_OK != result)
     {
@@ -81,6 +79,9 @@ static void remote_event(void *p_context, const e27_d_event_t *p_event)
             if (E27_D_RET_SIM_NOT_READY == p_event->result) {
                 remote_report.events |= BSP_REMOTE_MODEM_EVENT_SIM_NOT_READY;
             }
+            if (E27_D_RET_REJECTED == p_event->result) {
+                remote_report.events |= BSP_REMOTE_MODEM_EVENT_COMMAND_REJECTED;
+            }
             break;
         case E27_D_EVENT_LINK:
             if(1U == p_event->channel)
@@ -119,6 +120,15 @@ static void remote_event(void *p_context, const e27_d_event_t *p_event)
                 remote_text_copy(remote_report.identity.registration,
                                  sizeof(remote_report.identity.registration),
                                  p_event, BSP_REMOTE_MODEM_ID_REGISTRATION);
+            }
+            break;
+        case E27_D_EVENT_SERVER:
+            if (1U == p_event->channel && 0U == p_event->format && 0U != p_event->size &&
+                p_event->size <= BSP_REMOTE_MODEM_HOST_MAX) {
+                memcpy(remote_report.host, p_event->p_text, p_event->size);
+                remote_report.host[p_event->size] = '\0';
+                remote_report.host_size           = p_event->size;
+                remote_report.port                = p_event->value;
             }
             break;
         case E27_D_EVENT_SIM_READY:
@@ -198,6 +208,9 @@ bsp_remote_modem_command_start(const bsp_remote_modem_request_t *p_request,
             break;
         case BSP_REMOTE_MODEM_REGISTRATION_QUERY:
             request.command = E27_D_CMD_DTUID_QUERY;
+            break;
+        case BSP_REMOTE_MODEM_SERVER_QUERY:
+            request.command = E27_D_CMD_SERVER_QUERY;
             break;
         case BSP_REMOTE_MODEM_CONNECTION_QUERY:
             request.command = E27_D_CMD_CONNECT_QUERY;
@@ -286,7 +299,6 @@ platform_err_t bsp_remote_modem_poll(uint32_t                   now_ms,
                                      bsp_remote_modem_report_t *p_report)
 {
     platform_err_t result;
-    uint8_t        trace_reply;
     if((NULL == p_data) || (0U == capacity) || (NULL == p_size) ||
        (NULL == p_report))
     {
@@ -297,29 +309,20 @@ platform_err_t bsp_remote_modem_poll(uint32_t                   now_ms,
     {
         return PLATFORM_ERR_HW;
     }
-    trace_reply = (uint8_t)((0U != remote_device.pending) ||
-                            (E27_D_MODE_TRANSPARENT != remote_device.mode));
     (void)e27_d_tick(&remote_device, now_ms);
     result = plat_uart_read(BOARD_UART_REMOTE_4G, p_data, capacity, p_size);
     if(PLATFORM_ERR_OK == result)
     {
         (void)e27_d_response_process(&remote_device, p_data, *p_size);
-        if((0U != trace_reply) && (0U != *p_size))
-        {
-            plat_log_d("4G AT RX bytes=%u", (unsigned int)*p_size);
-        }
     }
     else
     {
         *p_size = 0U;
         (void)e27_d_transport_lost(&remote_device);
     }
-    if(0U != (remote_report.events & BSP_REMOTE_MODEM_EVENT_COMMAND_DONE))
-    {
-        if(PLATFORM_ERR_OK == remote_report.command_result)
-        {
-            plat_log_d("4G AT reply OK");
-        } else if (0U != (remote_report.events & BSP_REMOTE_MODEM_EVENT_SIM_NOT_READY)) {
+    if (0U != (remote_report.events & BSP_REMOTE_MODEM_EVENT_COMMAND_DONE) &&
+        PLATFORM_ERR_OK != remote_report.command_result) {
+        if (0U != (remote_report.events & BSP_REMOTE_MODEM_EVENT_SIM_NOT_READY)) {
             plat_log_w("4G SIM not recognized");
         } else {
             plat_log_e("4G AT reply failed, ret=%d",

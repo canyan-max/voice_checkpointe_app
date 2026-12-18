@@ -396,6 +396,33 @@ void UART4_IRQHandler(void)
 }
 
 /**
+  * @brief  this function handles UART5 handler.
+  * @param  none
+  * @retval none
+  */
+void UART5_IRQHandler(void)
+{
+  /* add user code begin UART5_IRQ 0 */
+  plat_uart_tx_irq_handler(BOARD_UART_LOG);
+  plat_uart_rx_irq_handler(BOARD_UART_LOG);
+  /* The platform owns RX flags. Leave newly pending events for the next IRQ. */
+  return;
+  /* add user code end UART5_IRQ 0 */
+
+  if(usart_interrupt_flag_get(UART5, USART_IDLEF_FLAG) != RESET)
+  {
+    /* add user code begin UART5_USART_IDLEF_FLAG */
+    /* clear flag */
+    usart_flag_clear(UART5, USART_IDLEF_FLAG);
+    /* add user code end UART5_USART_IDLEF_FLAG */ 
+  }
+
+  /* add user code begin UART5_IRQ 1 */
+
+  /* add user code end UART5_IRQ 1 */
+}
+
+/**
   * @brief  this function handles DMA1 Channel 1 handler.
   * @param  none
   * @retval none
@@ -553,6 +580,48 @@ void DMA1_Channel4_IRQHandler(void)
   /* add user code begin DMA1_Channel4_IRQ 1 */
 
   /* add user code end DMA1_Channel4_IRQ 1 */
+}
+
+/**
+  * @brief  this function handles DMA1 Channel 5 handler.
+  * @param  none
+  * @retval none
+  */
+void DMA1_Channel5_IRQHandler(void)
+{
+  /* add user code begin DMA1_Channel5_IRQ 0 */
+  plat_uart_rx_dma_irq_handler(BOARD_UART_LOG);
+  /* Do not clear another DMA event after the platform has synchronized RX. */
+  return;
+  /* add user code end DMA1_Channel5_IRQ 0 */
+
+  if(dma_interrupt_flag_get(DMA1_FDT5_FLAG) != RESET)
+  {   
+    /* add user code begin DMA1_FDT5_FLAG */
+    /* handle full data transfer and clear flag */
+    dma_flag_clear(DMA1_FDT5_FLAG);
+    /* add user code end DMA1_FDT5_FLAG */ 
+  }
+
+  if(dma_interrupt_flag_get(DMA1_HDT5_FLAG) != RESET)
+  {   
+    /* add user code begin DMA1_HDT5_FLAG */
+    /* handle half data transfer and clear flag */
+    dma_flag_clear(DMA1_HDT5_FLAG);
+    /* add user code end DMA1_HDT5_FLAG */ 
+  }
+
+  if(dma_interrupt_flag_get(DMA1_DTERR5_FLAG) != RESET)
+  {   
+    /* add user code begin DMA1_DTERR5_FLAG */
+    /* handle error transfer and clear flag */
+    dma_flag_clear(DMA1_DTERR5_FLAG);
+    /* add user code end DMA1_DTERR5_FLAG */ 
+  }
+
+  /* add user code begin DMA1_Channel5_IRQ 1 */
+
+  /* add user code end DMA1_Channel5_IRQ 1 */
 }
 
 /**

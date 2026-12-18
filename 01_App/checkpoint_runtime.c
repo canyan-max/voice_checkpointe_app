@@ -21,8 +21,6 @@
 #include "plat_log.h"
 #include "plat_sys.h"
 #include "proto_checkpoint.h"
-#include "proto_config.h"
-#include "remote_modem_app.h"
 
 /* define   -------------------------------------------------------------------------------------*/
 #define CHECKPOINT_FLASH_TIMEOUT_MS         (100U)
@@ -63,7 +61,6 @@ _Static_assert(AUDIO_PLAYBACK_APP_CAPTION_MAX_BYTES >= CHECKPOINT_CONFIG_DISPLAY
                "Playback caption capacity is too small");
 _Static_assert(PROTO_CHECKPOINT_VOLUME_MAX == CHECKPOINT_CONFIG_VOLUME_MAX,
                "Protocol and configuration volume limits must match");
-_Static_assert(PROTO_CONFIG_PAYLOAD_BYTES == REMOTE_MODEM_ID_SIZE, "4G ID length mismatch");
 
 static void checkpoint_config_schedule_save(uint32_t quiet_ms) {
     /* A pending save for other settings keeps its shorter delay. */
@@ -471,9 +468,8 @@ platform_err_t checkpoint_runtime_comm_start(const comm_app_io_t *p_io) {
         return PLATFORM_ERR_HW;
     }
     const comm_protocol_actions_t actions = {
-        .pf_checkpoint           = checkpoint_runtime_request,
-        .pf_checkpoint_id        = checkpoint_runtime_device_id,
-        .pf_modem_config_request = remote_modem_app_config_request,
+        .pf_checkpoint    = checkpoint_runtime_request,
+        .pf_checkpoint_id = checkpoint_runtime_device_id,
     };
     return comm_app_init(p_io, &actions, checkpoint_config_poll);
 }

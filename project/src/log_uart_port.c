@@ -11,7 +11,6 @@
 #include "log_uart_port.h"
 #include "FreeRTOS.h"
 #include "task.h"
-#include "board_at32f435_binding.h"
 #include "board_resources.h"
 #include "logger_freertos.h"
 #include "plat_log.h"
@@ -71,8 +70,7 @@ log_uart_send(void *p_context, const uint8_t *p_data, uint16_t size, uint32_t ti
 /* exported functions ---------------------------------------------------------------------------*/
 bool board_log_start(void) {
 #ifdef USE_DEBUG_LOG
-    /* GPIO and baud rate are configured by wk_uart5_init() before the scheduler. */
-    nvic_irq_enable(BOARD_UART_LOG_IRQ, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY + 1U, 0U);
+    /* Keep UART5 and its RX DMA at the same priority configured by wk_nvic_config(). */
     logger_set_clock(plat_tick_get_ms);
     if (!logger_freertos_start(log_uart_send, NULL)) {
         return false;
@@ -83,11 +81,6 @@ bool board_log_start(void) {
 #else
     return false;
 #endif
-}
-
-/* Strong definition for the UART5 vector in the existing startup file. */
-void UART5_IRQHandler(void) {
-    plat_uart_tx_irq_handler(BOARD_UART_LOG);
 }
 
 /* end of file ----------------------------------------------------------------------------------*/

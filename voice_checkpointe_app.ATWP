@@ -177,6 +177,9 @@
         <Parameters>
             <ParametersSub name="RealBaudRate" value="115200"/>
         </Parameters>
+        <Interrupts>
+            <InterruptsSub name="Interrupt_IDLE" value="TRUE"/>
+        </Interrupts>
     </UART5>
     <USB_OTGFS2>
         <Mode>
@@ -269,6 +272,15 @@
             <ParametersSub name="Interrupt_HDT" value="ENABLE"/>
             <ParametersSub name="Interrupt_DTERR" value="ENABLE"/>
         </UART4_RX>
+        <UART5_RX>
+            <ParametersSub name="Instance" value="DMA1_Channel5"/>
+            <ParametersSub name="Mode" value="TRUE"/>
+            <ParametersSub name="SyncRequestCount" value="1"/>
+            <ParametersSub name="RequestCount" value="1"/>
+            <ParametersSub name="Interrupt_FDT" value="ENABLE"/>
+            <ParametersSub name="Interrupt_HDT" value="ENABLE"/>
+            <ParametersSub name="Interrupt_DTERR" value="ENABLE"/>
+        </UART5_RX>
     </DMA>
     <EDMA>
         <SPI1_TX>
@@ -305,11 +317,12 @@
         <EXINT15_10_IRQHandler>1;5;0;1;0;1</EXINT15_10_IRQHandler>
         <SPI3_I2S3EXT_IRQHandler>0;5;0;1;0;0</SPI3_I2S3EXT_IRQHandler>
         <UART4_IRQHandler>1;5;0;1;0;1</UART4_IRQHandler>
-        <UART5_IRQHandler>0;5;0;1;0;0</UART5_IRQHandler>
+        <UART5_IRQHandler>1;5;0;1;0;1</UART5_IRQHandler>
         <DMA1_Channel1_IRQHandler>1;5;0;1;0;1</DMA1_Channel1_IRQHandler>
         <DMA1_Channel2_IRQHandler>1;5;0;1;0;1</DMA1_Channel2_IRQHandler>
         <DMA1_Channel3_IRQHandler>1;5;0;1;0;1</DMA1_Channel3_IRQHandler>
         <DMA1_Channel4_IRQHandler>1;5;0;1;0;1</DMA1_Channel4_IRQHandler>
+        <DMA1_Channel5_IRQHandler>1;5;0;1;0;1</DMA1_Channel5_IRQHandler>
         <OTGFS2_WKUP_IRQHandler>0;5;0;1;0;0</OTGFS2_WKUP_IRQHandler>
         <OTGFS2_IRQHandler>1;5;0;1;0;1</OTGFS2_IRQHandler>
         <FPU_IRQHandler>0;5;0;1;0;0</FPU_IRQHandler>
@@ -758,5 +771,6 @@
         <RankSub RankNum="79" FixPosFlag="FALSE" FuncName="wk_exint_config" InstanceName="EXINT" CodeSection="exint function" MainDoNotCallFlag="FALSE"/>
         <RankSub RankNum="18" FixPosFlag="FALSE" FuncName="wk_dma1_channel4_init" InstanceName="DMA1_Channel4" CodeSection="dma1_channel4_init" MainDoNotCallFlag="FALSE"/>
         <RankSub RankNum="50" FixPosFlag="FALSE" FuncName="wk_uart4_init" InstanceName="UART4" CodeSection="uart4 function" MainDoNotCallFlag="FALSE"/>
+        <RankSub RankNum="19" FixPosFlag="FALSE" FuncName="wk_dma1_channel5_init" InstanceName="DMA1_Channel5" CodeSection="dma1_channel5_init" MainDoNotCallFlag="FALSE"/>
     </FunctionRankInfo>
 </Root>

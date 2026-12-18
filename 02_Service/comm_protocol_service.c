@@ -135,17 +135,71 @@ static platform_err_t comm_checkpoint_send(void *p_context, const uint8_t *p_dat
 
 static void comm_config_handle(comm_protocol_service_t    *p_service,
                                const proto_config_bytes_t *p_request) {
-    platform_err_t result = PLATFORM_ERR_PARAM;
-    if (NULL != p_request && NULL != p_service->actions.pf_modem_config_request) {
-        result = p_service->actions.pf_modem_config_request(p_request->p_data, p_request->size);
+    const comm_protocol_actions_t *p_actions = &p_service->actions;
+    proto_config_request_t         command   = {0};
+    platform_err_t                 result    = PLATFORM_ERR_PARAM;
+    uint8_t                        readback  = 0U;
+    if (0U != proto_config_decode(p_request, &command)) {
+        switch (command.command) {
+            case PROTO_CONFIG_4G_SET:
+                if (NULL != p_actions->pf_modem_config_request) {
+                    result = p_actions->pf_modem_config_request((const uint8_t *)
+                                                                    command.value.modem.access_id,
+                                                                PROTO_CONFIG_ACCESS_ID_BYTES,
+                                                                command.value.modem.host,
+                                                                command.value.modem.port);
+                }
+                break;
+            case PROTO_CONFIG_WIFI_SET:
+                if (NULL != p_actions->pf_wifi_config_set) {
+                    result = p_actions->pf_wifi_config_set(command.value.wifi.ssid,
+                                                           command.value.wifi.password);
+                }
+                break;
+            case PROTO_CONFIG_WIFI_FACTORY_RESET:
+                if (NULL != p_actions->pf_wifi_factory_reset) {
+                    result = p_actions->pf_wifi_factory_reset();
+                }
+                break;
+            case PROTO_CONFIG_4G_READ_CONFIG:
+                readback = 1U;
+                if (NULL != p_actions->pf_modem_config_get) {
+                    result = p_actions->pf_modem_config_get(&command.value.modem);
+                }
+                break;
+            case PROTO_CONFIG_4G_READ_IDENTITY:
+                readback = 1U;
+                if (NULL != p_actions->pf_modem_identity_get) {
+                    result = p_actions->pf_modem_identity_get(&command.value.identity);
+                }
+                break;
+            case PROTO_CONFIG_WIFI_READ_CONFIG:
+                readback = 1U;
+                if (NULL != p_actions->pf_wifi_config_get) {
+                    result = p_actions->pf_wifi_config_get(&command.value.wifi);
+                }
+                break;
+        }
     }
-    proto_config_reply_t status = PROTO_CONFIG_REPLY_ERROR;
-    if (PLATFORM_ERR_OK == result) {
-        status = PROTO_CONFIG_REPLY_ACCEPTED;
-    } else if (PLATFORM_ERR_BUSY == result) {
-        status = PROTO_CONFIG_REPLY_BUSY;
+    proto_config_bytes_t reply = {0};
+    if (0U != readback && PLATFORM_ERR_OK == result) {
+        uint8_t *p_output = (uint8_t *)p_service->p_storage;
+        reply.size        = proto_config_encode_read(&command, p_output,
+                                                     p_service->storage_words * sizeof(uint16_t));
+        reply.p_data      = p_output;
+        if (0U == reply.size) {
+            result = PLATFORM_ERR_HW;
+        }
     }
-    const proto_config_bytes_t reply = proto_config_reply_bytes(status);
+    if (0U == reply.size) {
+        proto_config_reply_t status = PROTO_CONFIG_REPLY_ERROR;
+        if (PLATFORM_ERR_OK == result) {
+            status = PROTO_CONFIG_REPLY_ACCEPTED;
+        } else if (PLATFORM_ERR_BUSY == result) {
+            status = PROTO_CONFIG_REPLY_BUSY;
+        }
+        reply = proto_config_reply_bytes(status);
+    }
     if (PLATFORM_ERR_OK !=
         p_service->pf_send(COMM_PROTOCOL_REPLY_CONFIG, reply.p_data, reply.size)) {
         plat_log_w("COMM CFG reply send failed");
@@ -342,11 +396,20 @@ platform_err_t comm_protocol_service_init(comm_protocol_service_t       *p_servi
         NULL == p_actions->pf_checkpoint_id) {
         return PLATFORM_ERR_PARAM;
     }
-    const uint16_t storage_bytes = (uint16_t)(storage_words * sizeof(p_storage[0U]));
+    const uint16_t           storage_bytes = (uint16_t)(storage_words * sizeof(p_storage[0U]));
+    const proto_rx_options_t options       = {
+        .recovery       = p_actions->recovery,
+        .config_enabled = NULL != p_actions->pf_modem_config_request ||
+                          NULL != p_actions->pf_wifi_config_set ||
+                          NULL != p_actions->pf_wifi_factory_reset ||
+                          NULL != p_actions->pf_modem_config_get ||
+                          NULL != p_actions->pf_modem_identity_get ||
+                          NULL != p_actions->pf_wifi_config_get,
+        .mp3_enabled    = NULL != p_actions->pf_mp3_status,
+    };
     if ((NULL != p_actions->pf_modbus_read && storage_bytes < PROTO_MODBUS_READ_MAX_REPLY) ||
-        (NULL != p_actions->pf_mp3_status && storage_bytes < PROTO_MP3_FRAME_MAX) ||
         0U == proto_rx_init(&p_service->rx, p_actions->pf_checkpoint_id(), (uint8_t *)p_storage,
-                            storage_bytes)) {
+                            storage_bytes, options)) {
         return PLATFORM_ERR_PARAM;
     }
 

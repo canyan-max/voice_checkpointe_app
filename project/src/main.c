@@ -308,6 +308,17 @@ int main(void)
   /* init uart4 function. */
   wk_uart4_init();
 
+  /* init dma1 channel5 */
+  wk_dma1_channel5_init();
+  /* config dma channel transfer parameter */
+  /* user need to modify define values DMAx_CHANNELy_XXX_BASE_ADDR 
+     and DMAx_CHANNELy_BUFFER_SIZE in at32xxx_wk_config.h */
+  wk_dma_channel_config(DMA1_CHANNEL5, 
+                        (uint32_t)&UART5->dt, 
+                        DMA1_CHANNEL5_MEMORY_BASE_ADDR, 
+                        DMA1_CHANNEL5_BUFFER_SIZE);
+  dma_channel_enable(DMA1_CHANNEL5, TRUE);
+
   /* add user code begin 2 */
   /* add user code end 2 */
 

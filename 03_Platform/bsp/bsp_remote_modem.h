@@ -7,6 +7,7 @@
 #define BSP_REMOTE_MODEM_SIM_ID_SIZE 20U
 #define BSP_REMOTE_MODEM_SUBSCRIBER_ID_SIZE 15U
 #define BSP_REMOTE_MODEM_REGISTRATION_MAX_SIZE 128U
+#define BSP_REMOTE_MODEM_HOST_MAX (128U)
 #define BSP_REMOTE_MODEM_ID_DEVICE       (1U << 0)
 #define BSP_REMOTE_MODEM_ID_SIM          (1U << 1)
 #define BSP_REMOTE_MODEM_ID_SUBSCRIBER   (1U << 2)
@@ -32,6 +33,7 @@ typedef enum
     BSP_REMOTE_MODEM_SECONDARY_DISABLE,
     BSP_REMOTE_MODEM_SECURITY_DISABLE,
     BSP_REMOTE_MODEM_STATUS_ENABLE,
+    BSP_REMOTE_MODEM_SERVER_QUERY,
     BSP_REMOTE_MODEM_OPERATION_COUNT
 } bsp_remote_modem_operation_t;
 /* Text is borrowed only for command_start. Channel 1 is the board's link. */
@@ -56,11 +58,15 @@ typedef struct
 #define BSP_REMOTE_MODEM_EVENT_LINK         (1U << 2)
 #define BSP_REMOTE_MODEM_EVENT_UNREGISTERED (1U << 3)
 #define BSP_REMOTE_MODEM_EVENT_SIM_NOT_READY (1U << 4)
+#define BSP_REMOTE_MODEM_EVENT_COMMAND_REJECTED (1U << 5)
 typedef struct
 {
     uint8_t                     events;
     platform_err_t              command_result;
     bsp_remote_modem_identity_t identity; /* Staged; commit only after OK. */
+    char                        host[BSP_REMOTE_MODEM_HOST_MAX + 1U];
+    uint16_t                    host_size;
+    uint16_t                    port; /* Zero until a channel 1 TCP endpoint is staged. */
     uint8_t                     sim_ready;
     uint8_t                     connection_present;
     uint8_t                     connected;

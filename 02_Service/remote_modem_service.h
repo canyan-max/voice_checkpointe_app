@@ -7,6 +7,7 @@
 #define REMOTE_MODEM_RTU_PV_UNIT  (0x01U)
 #define REMOTE_MODEM_RTU_BMS_UNIT (0x08U)
 #define REMOTE_MODEM_ID_SIZE 16U
+#define REMOTE_MODEM_HOST_MAX (128U)
 #define REMOTE_MODEM_IMEI_SIZE 15U
 #define REMOTE_MODEM_ICCID_SIZE 20U
 #define REMOTE_MODEM_IMSI_SIZE 15U
@@ -60,13 +61,21 @@ typedef struct
     uint8_t                      sim_unavailable;
     uint8_t                      sim_retries_left;
 } remote_modem_status_t;
+typedef struct REMOTE_MODEM_CONFIG_T {
+    uint8_t  id[REMOTE_MODEM_ID_SIZE];
+    uint8_t  host[REMOTE_MODEM_HOST_MAX];
+    uint16_t host_size;
+    uint16_t port;
+} remote_modem_config_t;
+
 /* Caller owns this context and calls every function from the modem owner.
  * Identity is cached in RAM after each query OK; no persistent storage implied.
  */
 typedef struct
 {
     remote_modem_status_t status;
-    uint8_t               requested_id[REMOTE_MODEM_ID_SIZE];
+    remote_modem_config_t requested_config;
+    remote_modem_config_t read_config; /* Port zero means no valid readback. */
     uint32_t              stage_start_ms;
     uint32_t              last_rx_ms;
     uint32_t              flow_start_ms;
@@ -97,10 +106,15 @@ uint8_t remote_modem_service_data_ready(const remote_modem_status_t *p_status);
 uint8_t remote_modem_service_config_ready(const remote_modem_status_t *p_status);
 platform_err_t remote_modem_service_init(remote_modem_service_t *p_service,
                                          uint32_t                now_ms);
+/* Resolve each optional endpoint field independently before enqueueing. */
+platform_err_t remote_modem_service_config_prepare(remote_modem_config_t *p_config,
+                                                   const uint8_t        *p_id,
+                                                   uint16_t              id_size,
+                                                   const char           *p_host,
+                                                   uint16_t              port);
 platform_err_t
 remote_modem_service_config_start(remote_modem_service_t *p_service,
-                                  const uint8_t          *p_id,
-                                  uint16_t                size,
+                                  const remote_modem_config_t *p_config,
                                   uint32_t                now_ms);
 /* Raw RX is forwarded only after registration has been verified.
  * Snapshot getters are the App's responsibility for other tasks. */

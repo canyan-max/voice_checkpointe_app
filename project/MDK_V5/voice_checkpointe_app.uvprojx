@@ -837,6 +837,11 @@
               <FileType>1</FileType>
               <FilePath>..\..\01_App\remote_modem_app.c</FilePath>
             </File>
+            <File>
+              <FileName>wifi_app.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\01_App\wifi_app.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -942,11 +947,21 @@
               <FileType>1</FileType>
               <FilePath>..\..\02_Service\remote_modem_service.c</FilePath>
             </File>
+            <File>
+              <FileName>wifi_link_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\02_Service\wifi_link_service.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
           <GroupName>03_Platform/bsp</GroupName>
           <Files>
+            <File>
+              <FileName>bsp_wifi_link.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\03_Platform\bsp\bsp_wifi_link.c</FilePath>
+            </File>
             <File>
               <FileName>bsp_camera_power.c</FileName>
               <FileType>1</FileType>
@@ -1301,6 +1316,11 @@
               <FileName>proto_config.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\06_Component\Protocol\proto_config.c</FilePath>
+            </File>
+            <File>
+              <FileName>proto_wifi_link.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\06_Component\Protocol\proto_wifi_link.c</FilePath>
             </File>
             <File>
               <FileName>proto_rx.c</FileName>

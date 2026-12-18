@@ -20,7 +20,14 @@ extern "C" {
 #endif // end of __cplusplus
 
 /* define ---------------------------------------------------------------------------------------*/
-#define PROTO_CONFIG_PAYLOAD_BYTES (16U)
+#define PROTO_CONFIG_LINE_MAX (256U) /* Bytes after CFG:, before CRLF. */
+#define PROTO_CONFIG_ACCESS_ID_BYTES (16U)
+#define PROTO_CONFIG_IMEI_BYTES (15U)
+#define PROTO_CONFIG_ICCID_BYTES (20U)
+#define PROTO_CONFIG_IMSI_BYTES (15U)
+#define PROTO_CONFIG_HOST_MAX (128U)
+#define PROTO_CONFIG_SSID_MAX (32U)
+#define PROTO_CONFIG_PASSWORD_MAX (63U)
 
 /* typedef --------------------------------------------------------------------------------------*/
 typedef enum PROTO_CONFIG_RESULT_T {
@@ -39,7 +46,7 @@ typedef enum PROTO_CONFIG_REPLY_T {
 typedef struct PROTO_CONFIG_PARSER_T {
     uint8_t *p_data; /* Caller storage for the payload plus CR. */
     uint8_t  prefix_size;
-    uint8_t  data_size;
+    uint16_t data_size;
 } proto_config_parser_t;
 
 typedef struct PROTO_CONFIG_BYTES_T {
@@ -47,10 +54,45 @@ typedef struct PROTO_CONFIG_BYTES_T {
     uint16_t       size;
 } proto_config_bytes_t;
 
+typedef enum PROTO_CONFIG_COMMAND_T {
+    PROTO_CONFIG_4G_SET = 0U,
+    PROTO_CONFIG_WIFI_SET,
+    PROTO_CONFIG_WIFI_FACTORY_RESET,
+    PROTO_CONFIG_4G_READ_CONFIG,
+    PROTO_CONFIG_WIFI_READ_CONFIG,
+    PROTO_CONFIG_4G_READ_IDENTITY,
+} proto_config_command_t;
+
+typedef struct PROTO_CONFIG_WIFI_T {
+    char ssid[PROTO_CONFIG_SSID_MAX + 1U];
+    char password[PROTO_CONFIG_PASSWORD_MAX + 1U];
+} proto_config_wifi_t;
+
+typedef struct PROTO_CONFIG_MODEM_T {
+    char     access_id[PROTO_CONFIG_ACCESS_ID_BYTES + 1U];
+    char     host[PROTO_CONFIG_HOST_MAX + 1U];
+    uint16_t port; /* Zero represents an omitted or empty field on SET. */
+} proto_config_modem_t;
+
+typedef struct PROTO_CONFIG_MODEM_IDENTITY_T {
+    char imei[PROTO_CONFIG_IMEI_BYTES + 1U];
+    char iccid[PROTO_CONFIG_ICCID_BYTES + 1U];
+    char imsi[PROTO_CONFIG_IMSI_BYTES + 1U];
+} proto_config_modem_identity_t;
+
+typedef struct PROTO_CONFIG_REQUEST_T {
+    proto_config_command_t command;
+    union {
+        proto_config_wifi_t           wifi;
+        proto_config_modem_t          modem;
+        proto_config_modem_identity_t identity;
+    } value;
+} proto_config_request_t;
+
 /* variables ------------------------------------------------------------------------------------*/
 
 /* function -------------------------------------------------------------------------------------*/
-/* Supply at least PROTO_CONFIG_PAYLOAD_BYTES + 1 bytes for the parser's lifetime. */
+/* Supply at least PROTO_CONFIG_LINE_MAX + 1 bytes for the parser's lifetime. */
 uint8_t proto_config_init(proto_config_parser_t *p_parser, uint8_t *p_storage, uint16_t capacity);
 /* Reset after an RX gap/error without changing the storage. */
 void     proto_config_reset(proto_config_parser_t *p_parser);
@@ -61,6 +103,14 @@ uint16_t proto_config_partial_size(const proto_config_parser_t *p_parser);
  * INVALID means a CFG: line was consumed but failed its length or CRLF check. */
 proto_config_result_t
 proto_config_feed(proto_config_parser_t *p_parser, uint8_t byte, proto_config_bytes_t *p_bytes);
+
+/* Decode the maintenance payload after CFG: and before CRLF. */
+uint8_t proto_config_decode(const proto_config_bytes_t *p_bytes, proto_config_request_t *p_request);
+
+/* Returns encoded bytes including CRLF, or zero if values or capacity are invalid. */
+uint16_t proto_config_encode_read(const proto_config_request_t *p_config,
+                                  uint8_t                      *p_data,
+                                  uint16_t                      capacity);
 
 /* Return a static reply including CRLF, without the C terminator. */
 proto_config_bytes_t proto_config_reply_bytes(proto_config_reply_t reply);

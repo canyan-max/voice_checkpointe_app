@@ -18,8 +18,10 @@
 #define REMOTE_QUIET_READ 0U
 #define REMOTE_QUIET_WRITE 1U
 #define REMOTE_QUIET_RECOVER 2U
+#define REMOTE_DEFAULT_PORT (15000U)
+#define REMOTE_HOST_LABEL_MAX (63U)
 static const uint8_t remote_heartbeat[] = "www.usr.cn";
-static const uint8_t remote_server[]    = "62195.cnsh.iot-tcp.com";
+static const char    s_remote_default_host[] = "62195.cnsh.iot-tcp.com";
 /* Workflow order belongs here; chip command strings remain below BSP. */
 static const bsp_remote_modem_operation_t remote_modem_commands[] =
     {BSP_REMOTE_MODEM_CONFIG_ENTER,
@@ -38,11 +40,13 @@ static const bsp_remote_modem_operation_t remote_modem_runtime_commands[] =
     {BSP_REMOTE_MODEM_CONFIG_ENTER,        BSP_REMOTE_MODEM_SIM_QUERY,
      BSP_REMOTE_MODEM_DEVICE_ID_QUERY,     BSP_REMOTE_MODEM_SIM_ID_QUERY,
      BSP_REMOTE_MODEM_SUBSCRIBER_ID_QUERY, BSP_REMOTE_MODEM_REGISTRATION_QUERY,
-     BSP_REMOTE_MODEM_CONNECTION_QUERY,    BSP_REMOTE_MODEM_CONFIG_EXIT};
+     BSP_REMOTE_MODEM_CONNECTION_QUERY, BSP_REMOTE_MODEM_SERVER_QUERY,
+     BSP_REMOTE_MODEM_CONFIG_EXIT};
 #define REMOTE_CONFIG_COUNT (sizeof(remote_modem_commands) / sizeof(remote_modem_commands[0]))
 #define REMOTE_CONFIG_FIRST_WRITE_STEP (1U) /* Step zero enters AT mode. */
 #define REMOTE_READ_COUNT (sizeof(remote_modem_runtime_commands) / sizeof(remote_modem_runtime_commands[0]))
 #define REMOTE_READ_EXIT_STEP (REMOTE_READ_COUNT - 1U)
+_Static_assert(BSP_REMOTE_MODEM_HOST_MAX == REMOTE_MODEM_HOST_MAX, "4G host length mismatch");
 _Static_assert(REMOTE_CONFIG_COUNT <= 255U && REMOTE_READ_COUNT <= 255U,
                "Modem step counters must hold command counts");
 
@@ -63,6 +67,55 @@ uint8_t remote_modem_service_id_is_valid(const uint8_t *p_id, uint16_t size)
         }
     }
     return 1U;
+}
+
+static uint8_t remote_host_is_valid(const uint8_t *p_host, uint16_t size) {
+    if (0U == size || size > REMOTE_MODEM_HOST_MAX) {
+        return 0U;
+    }
+    uint16_t label_size = 0U;
+    for (uint16_t i = 0U; i < size; ++i) {
+        const uint8_t byte = p_host[i];
+        if ('.' == byte) {
+            if (0U == label_size || '-' == p_host[i - 1U]) {
+                return 0U;
+            }
+            label_size = 0U;
+        } else {
+            const uint8_t alnum = (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'z') ||
+                                  (byte >= 'A' && byte <= 'Z');
+            if ((!alnum && ('-' != byte || 0U == label_size)) ||
+                ++label_size > REMOTE_HOST_LABEL_MAX) {
+                return 0U;
+            }
+        }
+    }
+    return ('-' != p_host[size - 1U]);
+}
+
+platform_err_t remote_modem_service_config_prepare(remote_modem_config_t *p_config,
+                                                   const uint8_t        *p_id,
+                                                   uint16_t              id_size,
+                                                   const char           *p_host,
+                                                   uint16_t              port) {
+    if (NULL == p_config || 0U == remote_modem_service_id_is_valid(p_id, id_size)) {
+        return PLATFORM_ERR_PARAM;
+    }
+    if (NULL == p_host || '\0' == p_host[0U]) {
+        p_host = s_remote_default_host;
+    }
+    uint16_t host_size = 0U;
+    while (host_size <= REMOTE_MODEM_HOST_MAX && '\0' != p_host[host_size]) {
+        ++host_size;
+    }
+    if (0U == remote_host_is_valid((const uint8_t *)p_host, host_size)) {
+        return PLATFORM_ERR_PARAM;
+    }
+    memcpy(p_config->id, p_id, id_size);
+    memcpy(p_config->host, p_host, host_size);
+    p_config->host_size = host_size;
+    p_config->port      = (0U == port) ? REMOTE_DEFAULT_PORT : port;
+    return PLATFORM_ERR_OK;
 }
 
 uint8_t remote_modem_service_data_ready(const remote_modem_status_t *p_status) {
@@ -100,6 +153,7 @@ static void remote_record_failure(remote_modem_service_t *s, platform_err_t erro
     s->status.connected    = 0U;
     s->pending             = 0U;
     s->config_takeover     = 0U;
+    s->read_config.port    = 0U;
     memset(&s->status.identity, 0, sizeof(s->status.identity));
     if (REMOTE_MODEM_CONFIG_RUNNING == s->status.config_result) {
         s->status.config_result = REMOTE_MODEM_CONFIG_FAILED;
@@ -166,13 +220,13 @@ static platform_err_t remote_step_send(remote_modem_service_t *s,
             request.interval_seconds = 60U;
             break;
         case BSP_REMOTE_MODEM_REGISTRATION_SET:
-            request.p_text = s->requested_id;
+            request.p_text = s->requested_config.id;
             request.size   = REMOTE_MODEM_ID_SIZE;
             break;
         case BSP_REMOTE_MODEM_SERVER_SET:
-            request.p_text = remote_server;
-            request.size   = sizeof(remote_server) - 1U;
-            request.port   = 15000U;
+            request.p_text = s->requested_config.host;
+            request.size   = s->requested_config.host_size;
+            request.port   = s->requested_config.port;
             break;
         default:
             break;
@@ -243,9 +297,20 @@ static platform_err_t remote_query_commit(remote_modem_service_t          *s,
             if((REMOTE_MODEM_CONFIG_RUNNING == s->status.config_result) &&
                ((0U == (identity->valid_mask & REMOTE_MODEM_IDENTITY_ID)) ||
                 (0 !=
-                 memcmp(identity->id, s->requested_id, REMOTE_MODEM_ID_SIZE))))
+                 memcmp(identity->id, s->requested_config.id, REMOTE_MODEM_ID_SIZE))))
             {
                 return PLATFORM_ERR_HW;
+            }
+            break;
+        case BSP_REMOTE_MODEM_SERVER_QUERY:
+            s->read_config.port = 0U;
+            if (PLATFORM_ERR_OK == r->command_result && 0U != r->port &&
+                0U != (identity->valid_mask & REMOTE_MODEM_IDENTITY_ID) &&
+                0U != remote_host_is_valid((const uint8_t *)r->host, r->host_size)) {
+                memcpy(s->read_config.id, identity->id, sizeof(s->read_config.id));
+                memcpy(s->read_config.host, r->host, r->host_size);
+                s->read_config.host_size = r->host_size;
+                s->read_config.port      = r->port;
             }
             break;
         case BSP_REMOTE_MODEM_CONNECTION_QUERY:
@@ -271,6 +336,7 @@ static void remote_boot_wait(remote_modem_service_t *s,
     s->status.step      = 0U;
     s->status.connected = 0U;
     s->pending          = 0U;
+    s->read_config.port = 0U;
     memset(&s->status.identity, 0, sizeof(s->status.identity));
     (void)bsp_remote_modem_session_reset();
 }
@@ -283,6 +349,12 @@ static platform_err_t remote_completion(remote_modem_service_t          *s,
     if (REMOTE_MODEM_STAGE_STARTUP_READ == s->status.stage && s->status.step < REMOTE_READ_COUNT) {
         const bsp_remote_modem_operation_t
                       operation   = remote_modem_runtime_commands[s->status.step];
+        /* A terminal ERROR leaves the AT session synchronized. Missing endpoint data
+         * affects maintenance readback only; exit AT mode as usual. */
+        if (BSP_REMOTE_MODEM_SERVER_QUERY == operation &&
+            0U != (r->events & BSP_REMOTE_MODEM_EVENT_COMMAND_REJECTED)) {
+            result = PLATFORM_ERR_OK;
+        }
         const uint8_t sim_missing = (BSP_REMOTE_MODEM_SIM_QUERY == operation &&
                                      (0U != (r->events & BSP_REMOTE_MODEM_EVENT_SIM_NOT_READY) ||
                                       (PLATFORM_ERR_OK == result && 0U == r->sim_ready)));
@@ -397,33 +469,31 @@ platform_err_t remote_modem_service_init(remote_modem_service_t *s,
     remote_boot_wait(s, now_ms, 0U);
     return PLATFORM_ERR_OK;
 }
-platform_err_t remote_modem_service_config_start(remote_modem_service_t *s,
-                                                 const uint8_t          *p_id,
-                                                 uint16_t                size,
-                                                 uint32_t                now_ms)
-{
-    if((NULL == s) || (0U == remote_modem_service_id_is_valid(p_id, size)))
-    {
+platform_err_t remote_modem_service_config_start(remote_modem_service_t *p_service,
+                                                 const remote_modem_config_t *p_config,
+                                                 uint32_t now_ms) {
+    if (NULL == p_service || NULL == p_config || 0U == p_config->port ||
+        0U == remote_modem_service_id_is_valid(p_config->id, sizeof(p_config->id)) ||
+        0U == remote_host_is_valid(p_config->host, p_config->host_size)) {
         return PLATFORM_ERR_PARAM;
     }
-    if(0U == s->initialized)
-    {
+    if (0U == p_service->initialized) {
         return PLATFORM_ERR_HW;
     }
-    if (0U == remote_modem_service_config_ready(&s->status))
-    {
+    if (0U == remote_modem_service_config_ready(&p_service->status)) {
         return PLATFORM_ERR_BUSY;
     }
-    memcpy(s->requested_id, p_id, REMOTE_MODEM_ID_SIZE);
-    s->status.config_result = REMOTE_MODEM_CONFIG_RUNNING;
-    s->status.last_error    = PLATFORM_ERR_OK;
-    s->recovery_attempted   = 0U;
-    s->flow_start_ms        = now_ms;
-    if (REMOTE_MODEM_STAGE_BOOT_WAIT == s->status.stage ||
-        REMOTE_MODEM_STAGE_STARTUP_READ == s->status.stage) {
-        s->config_takeover = 1U;
+    p_service->requested_config     = *p_config;
+    p_service->read_config.port     = 0U;
+    p_service->status.config_result = REMOTE_MODEM_CONFIG_RUNNING;
+    p_service->status.last_error    = PLATFORM_ERR_OK;
+    p_service->recovery_attempted   = 0U;
+    p_service->flow_start_ms        = now_ms;
+    if (REMOTE_MODEM_STAGE_BOOT_WAIT == p_service->status.stage ||
+        REMOTE_MODEM_STAGE_STARTUP_READ == p_service->status.stage) {
+        p_service->config_takeover = 1U;
     } else {
-        remote_quiet_start(s, REMOTE_QUIET_WRITE, now_ms);
+        remote_quiet_start(p_service, REMOTE_QUIET_WRITE, now_ms);
     }
     return PLATFORM_ERR_OK;
 }

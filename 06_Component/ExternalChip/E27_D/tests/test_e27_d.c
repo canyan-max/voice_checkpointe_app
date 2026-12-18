@@ -11,7 +11,8 @@ typedef struct
     char           tx[384];
     uint16_t       tx_size;
     e27_d_ret_t    tx_result;
-    unsigned int completed, ready, link, overflow, identity, connections, dtuid;
+    unsigned int completed, ready, link, overflow, identity, connections, dtuid, server;
+    uint8_t format;
     e27_d_ret_t  last_result;
     char         text[257];
     uint16_t     value, auxiliary;
@@ -67,6 +68,15 @@ static void event_mock(void *context, const e27_d_event_t *event)
             ++f->connections;
             f->value     = event->value;
             f->auxiliary = event->auxiliary;
+            break;
+        case E27_D_EVENT_SERVER:
+            ++f->server;
+            f->channel = event->channel;
+            f->format = event->format;
+            f->value = event->value;
+            assert(event->size < sizeof(f->text));
+            memcpy(f->text, event->p_text, event->size);
+            f->text[event->size] = '\0';
             break;
         case E27_D_EVENT_DTUID:
             ++f->dtuid;
@@ -306,12 +316,40 @@ static void settings_and_expiry(void)
     assert(E27_D_MODE_COMMAND == f.device.mode);
 }
 
-int main(void)
-{
+static void server_query(void) {
+    fixture_t f;
+    init(&f);
+    enter(&f);
+    assert(E27_D_RET_OK == start(&f, E27_D_CMD_SERVER_QUERY, 1U));
+    assert(0 == strcmp(f.tx, "AT+DSCADDR?\r\n"));
+    feed(&f, "+DSCADDR: 1,\"tcp\",\"47.99.");
+    assert(0U == f.server);
+    feed(&f, "152.116\",10067\r\n");
+    assert(1U == f.server && 1U == f.channel && 0U == f.format && 10067U == f.value);
+    assert(0 == strcmp(f.text, "47.99.152.116"));
+    feed(&f, "+DSCADDR: 2,\"UDP\",\"backup.example\",65535\r\n");
+    assert(2U == f.server && 2U == f.channel && 1U == f.format && 65535U == f.value);
+    feed(&f, "+DSCADDR: 1,\"TCP\",\"example.net\",65536\r\n"
+             "+DSCADDR: 1,\"TCP\",\"example.net\",0\r\n"
+             "+DSCADDR: 3,\"tcp\",\"example.net\",80\r\n"
+             "+DSCADDR: 1,\"http\",\"example.net\",80\r\n"
+             "+DSCADDR: 1,\"tcp\",\"\",80\r\n"
+             "+DSCADDR: 1,\"tcp\",\"example.net\",80x\r\n");
+    assert(2U == f.server);
+    feed(&f, "OK\r\n+DSCADDR: 1,\"TCP\",\"example.net\",80\r\n");
+    assert(2U == f.server && 2U == f.completed && E27_D_RET_OK == f.last_result);
+    assert(E27_D_RET_OK == start(&f, E27_D_CMD_SERVER_QUERY, 2U));
+    feed(&f, "ERROR\r\n");
+    assert(E27_D_RET_REJECTED == f.last_result);
+    assert(E27_D_RET_OK == start(&f, E27_D_CMD_EXIT, 3U));
+}
+
+int main(void) {
     framing_and_parameters();
     streaming_and_events();
     failure_and_recovery();
     settings_and_expiry();
+    server_query();
     puts("E27-D host tests passed");
     return 0;
 }

@@ -59,7 +59,9 @@ static void complete(e27_d_device_t *d, e27_d_ret_t result)
     e.command       = d->command;
     e.result        = result;
     d->pending      = 0U;
-    if (E27_D_RET_OK != result && E27_D_RET_SIM_NOT_READY != result) {
+    /* A rejected endpoint query still has a terminal AT reply; the caller can exit AT. */
+    if (E27_D_RET_OK != result && E27_D_RET_SIM_NOT_READY != result &&
+        !(E27_D_CMD_SERVER_QUERY == d->command && E27_D_RET_REJECTED == result)) {
         d->mode = E27_D_MODE_UNKNOWN;
     }
     emit(d, &e);
@@ -320,6 +322,38 @@ static uint8_t dtuid(const char *p, e27_d_event_t *e)
     return 1U;
 }
 
+static void server_address(const char *p_value, e27_d_event_t *p_event) {
+    uint16_t channel = 0U;
+    uint16_t port    = 0U;
+    uint8_t  udp     = 0U;
+
+    if (0U == number(&p_value, 2U, &channel) || 0U == channel || ',' != *p_value) {
+        return;
+    }
+    ++p_value;
+    if (0 == strncmp(p_value, "\"udp\",\"", 7U) || 0 == strncmp(p_value, "\"UDP\",\"", 7U)) {
+        udp = 1U;
+    } else if (0 != strncmp(p_value, "\"tcp\",\"", 7U) && 0 != strncmp(p_value, "\"TCP\",\"", 7U)) {
+        return;
+    }
+    const char *p_host = p_value + 7U;
+    const char *p_end  = strchr(p_host, '"');
+    if (NULL == p_end || p_end == p_host || ',' != p_end[1U] ||
+        0U == text_valid((const uint8_t *)p_host, (uint16_t)(p_end - p_host), 0U)) {
+        return;
+    }
+    p_value = p_end + 2U;
+    if (0U == number(&p_value, UINT16_MAX, &port) || 0U == port || '\0' != *p_value) {
+        return;
+    }
+    p_event->kind    = E27_D_EVENT_SERVER;
+    p_event->p_text  = p_host;
+    p_event->size    = (uint16_t)(p_end - p_host);
+    p_event->value   = port;
+    p_event->channel = (uint8_t)channel;
+    p_event->format  = udp;
+}
+
 static void line_process(e27_d_device_t *d)
 {
     e27_d_event_t e = {0};
@@ -457,6 +491,13 @@ static void line_process(e27_d_device_t *d)
             {
                 e.kind = E27_D_EVENT_CONNECTIONS;
             }
+        }
+        else if ((E27_D_CMD_SERVER_QUERY == d->command) && 0 == strncmp(p, "+DSCADDR:", 9U)) {
+            const char *p_value = p + 9U;
+            while (' ' == *p_value) {
+                ++p_value;
+            }
+            server_address(p_value, &e);
         }
         else if(((E27_D_CMD_DTUID_QUERY == d->command) || (0U != all)) &&
                 (0 == strncmp(p, "+DTUID: ", 8U)))

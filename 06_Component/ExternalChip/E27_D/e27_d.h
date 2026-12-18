@@ -123,7 +123,8 @@ typedef enum
     E27_D_EVENT_SIGNAL,
     E27_D_EVENT_CONNECTIONS,
     E27_D_EVENT_DTUID,
-    E27_D_EVENT_OVERFLOW
+    E27_D_EVENT_OVERFLOW,
+    E27_D_EVENT_SERVER, /* text=host, value=port, channel=1..2, format=TCP(0)/UDP(1) */
 } e27_d_event_kind_t;
 
 typedef struct

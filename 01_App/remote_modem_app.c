@@ -18,9 +18,14 @@ typedef struct
 {
     uint8_t  type;
     uint16_t size;
-    uint8_t  data[REMOTE_MODEM_APP_SEND_MAX_SIZE];
+    union {
+        uint8_t               data[REMOTE_MODEM_APP_SEND_MAX_SIZE];
+        remote_modem_config_t config;
+    } payload;
     remote_modem_tx_done_t pf_done;
 } remote_command_t;
+_Static_assert(sizeof(remote_modem_config_t) <= REMOTE_MODEM_APP_SEND_MAX_SIZE,
+               "4G configuration must fit in the existing command slot");
 typedef enum REMOTE_RX_KIND_T {
     REMOTE_RX_IDLE = 0U,
     REMOTE_RX_PREFIX,
@@ -41,12 +46,13 @@ static QueueHandle_t             remote_queue;
 static remote_modem_service_t    remote_service;
 static remote_modem_app_io_t     remote_io;
 static remote_modem_app_status_t remote_snapshot;
+static remote_modem_config_t     s_read_config;
+static uint8_t                   s_config_reserved;
 static uint8_t                   remote_request_reserved;
 static uint8_t                   remote_backend_ready;
 static uint8_t                   remote_rx_data[REMOTE_RX_CHUNK_SIZE];
 static remote_command_t          remote_active_command; /* owner-only dequeue/TX storage */
 static uint8_t                   s_remote_link_connected = 0xFFU;
-static uint32_t                  remote_received_bytes;
 static remote_modem_rtu_rx_t     s_remote_rtu_rx;
 static uint16_t                  s_remote_rtu_tx[(PROTO_MODBUS_READ_MAX_REPLY + 1U) / 2U];
 static uint32_t                  s_remote_last_rx_ms;
@@ -65,7 +71,6 @@ static void remote_publish(uint8_t release_request)
 {
     remote_modem_app_status_t snapshot;
     snapshot.modem              = remote_service.status;
-    snapshot.received_bytes     = remote_received_bytes;
     snapshot.last_request_error = remote_last_request_error;
     snapshot.stack_free_words   = (uint32_t)uxTaskGetStackHighWaterMark(NULL);
     snapshot.busy               = (0U == remote_modem_service_config_ready(&snapshot.modem));
@@ -73,6 +78,12 @@ static void remote_publish(uint8_t release_request)
     if(0U != release_request)
     {
         remote_request_reserved = 0U;
+        s_config_reserved = 0U;
+    }
+    if (REMOTE_MODEM_STAGE_NORMAL == snapshot.modem.stage && 0U != remote_service.read_config.port) {
+        s_read_config = remote_service.read_config;
+    } else {
+        s_read_config.port = 0U;
     }
     snapshot.busy |= remote_request_reserved;
     remote_snapshot      = snapshot;
@@ -99,9 +110,7 @@ static void remote_command_handle(uint32_t now_ms)
     if(REMOTE_COMMAND_CONFIG == remote_active_command.type)
     {
         result = remote_modem_service_config_start(&remote_service,
-                                                   remote_active_command.data,
-                                                   remote_active_command.size,
-                                                   now_ms);
+                                                   &remote_active_command.payload.config, now_ms);
         if(PLATFORM_ERR_OK == result)
         {
             plat_log_i("4G configuration execution started");
@@ -115,7 +124,7 @@ static void remote_command_handle(uint32_t now_ms)
     else if(REMOTE_COMMAND_SEND == remote_active_command.type)
     {
         result = remote_modem_service_data_send(&remote_service,
-                                                remote_active_command.data,
+                                                remote_active_command.payload.data,
                                                 remote_active_command.size,
                                                 now_ms);
         if(PLATFORM_ERR_OK != result)
@@ -320,8 +329,6 @@ static void remote_receive_handle(uint32_t now_ms)
                        (int32_t)result);
         }
     }
-    remote_received_bytes += size;
-
     remote_data_receive(remote_rx_data, size, now_ms);
     remote_publish(0U);
 }
@@ -330,9 +337,6 @@ static void remote_progress_report(remote_modem_stage_t         *p_stage,
     if(*p_stage != remote_service.status.stage)
     {
         *p_stage = remote_service.status.stage;
-        plat_log_i("4G stage=%u, mode=%u, step=%u", (unsigned int)*p_stage,
-                   (unsigned int)remote_service.status.mode,
-                   (unsigned int)remote_service.status.step);
         if (REMOTE_MODEM_STAGE_FAULT == *p_stage && 0U != remote_service.status.sim_unavailable) {
             const uint8_t retries_left = remote_service.status.sim_retries_left;
             if (0U != retries_left) {
@@ -444,6 +448,7 @@ static platform_err_t remote_request_submit(const remote_command_t *p_command)
     else
     {
         remote_request_reserved = 1U;
+        s_config_reserved = (REMOTE_COMMAND_CONFIG == p_command->type);
         remote_snapshot.busy    = 1U;
     }
     taskEXIT_CRITICAL();
@@ -455,6 +460,7 @@ static platform_err_t remote_request_submit(const remote_command_t *p_command)
     {
         taskENTER_CRITICAL();
         remote_request_reserved = 0U;
+        s_config_reserved = 0U;
         remote_snapshot.busy    = (0U == remote_modem_service_config_ready(&remote_snapshot.modem));
         taskEXIT_CRITICAL();
         return PLATFORM_ERR_BUSY;
@@ -462,19 +468,18 @@ static platform_err_t remote_request_submit(const remote_command_t *p_command)
     return PLATFORM_ERR_OK;
 }
 platform_err_t remote_modem_app_config_request(const uint8_t *p_id,
-                                               uint16_t       size)
-{
-    remote_command_t command = {0};
-    if(0U == remote_modem_service_id_is_valid(p_id, size))
-    {
-        return PLATFORM_ERR_PARAM;
+                                               uint16_t       size,
+                                               const char    *p_host,
+                                               uint16_t       port) {
+    remote_command_t     command = {.type = REMOTE_COMMAND_CONFIG};
+    const platform_err_t ret     = remote_modem_service_config_prepare(&command.payload.config,
+                                                                        p_id, size, p_host, port);
+    if (PLATFORM_ERR_OK != ret) {
+        return ret;
     }
     if (0U != remote_file_active()) {
         return PLATFORM_ERR_BUSY;
     }
-    command.type = REMOTE_COMMAND_CONFIG;
-    command.size = size;
-    memcpy(command.data, p_id, size);
     return remote_request_submit(&command);
 }
 platform_err_t remote_modem_app_send_request(const uint8_t *p_data,
@@ -487,14 +492,14 @@ platform_err_t remote_modem_app_send_notify(const uint8_t *p_data, uint16_t size
                                             remote_modem_tx_done_t pf_done)
 {
     remote_command_t command = {0};
-    if((NULL == p_data) || (0U == size) || (size > sizeof(command.data)))
+    if((NULL == p_data) || (0U == size) || (size > sizeof(command.payload.data)))
     {
         return PLATFORM_ERR_PARAM;
     }
     command.type = REMOTE_COMMAND_SEND;
     command.size = size;
     command.pf_done = pf_done;
-    memcpy(command.data, p_data, size);
+    memcpy(command.payload.data, p_data, size);
     return remote_request_submit(&command);
 }
 platform_err_t remote_modem_app_status_get(remote_modem_app_status_t *p_status)
@@ -508,15 +513,56 @@ platform_err_t remote_modem_app_status_get(remote_modem_app_status_t *p_status)
     taskEXIT_CRITICAL();
     return (NULL != remote_task_handle) ? PLATFORM_ERR_OK : PLATFORM_ERR_HW;
 }
-platform_err_t
-remote_modem_app_identity_get(remote_modem_identity_t *p_identity)
-{
-    if(NULL == p_identity)
-    {
+/* Caller holds the same critical section as remote_publish(). */
+static platform_err_t remote_read_state_locked(void) {
+    if (0U == remote_backend_ready) {
+        return PLATFORM_ERR_HW;
+    }
+    if (0U != s_config_reserved) {
+        return PLATFORM_ERR_BUSY;
+    }
+    switch (remote_snapshot.modem.stage) {
+        case REMOTE_MODEM_STAGE_NORMAL:
+            return PLATFORM_ERR_OK;
+        case REMOTE_MODEM_STAGE_FAULT:
+            return PLATFORM_ERR_HW;
+        default:
+            return PLATFORM_ERR_BUSY;
+    }
+}
+
+platform_err_t remote_modem_app_identity_get(remote_modem_identity_t *p_identity) {
+    if (NULL == p_identity) {
+        return PLATFORM_ERR_PARAM;
+    }
+    const uint8_t required = REMOTE_MODEM_IDENTITY_IMEI | REMOTE_MODEM_IDENTITY_ICCID |
+                             REMOTE_MODEM_IDENTITY_IMSI;
+    taskENTER_CRITICAL();
+    platform_err_t ret = remote_read_state_locked();
+    if (PLATFORM_ERR_OK == ret) {
+        if (required == (remote_snapshot.modem.identity.valid_mask & required)) {
+            *p_identity = remote_snapshot.modem.identity;
+        } else {
+            ret = PLATFORM_ERR_HW;
+        }
+    }
+    taskEXIT_CRITICAL();
+    return ret;
+}
+
+platform_err_t remote_modem_app_config_get(remote_modem_config_t *p_config) {
+    if (NULL == p_config) {
         return PLATFORM_ERR_PARAM;
     }
     taskENTER_CRITICAL();
-    *p_identity = remote_snapshot.modem.identity;
+    platform_err_t ret = remote_read_state_locked();
+    if (PLATFORM_ERR_OK == ret) {
+        if (0U != s_read_config.port) {
+            *p_config = s_read_config;
+        } else {
+            ret = PLATFORM_ERR_HW;
+        }
+    }
     taskEXIT_CRITICAL();
-    return (NULL != remote_task_handle) ? PLATFORM_ERR_OK : PLATFORM_ERR_HW;
+    return ret;
 }

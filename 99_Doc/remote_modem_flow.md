@@ -5,8 +5,8 @@
 ## 调用关系与所有权
 
 ```text
-RS485 CFG 维护命令
-    -> remote_modem_app_config_request(id, size)
+RS485 / Wi-Fi CFG 维护命令
+    -> remote_modem_app_config_request(id, size, host, port)
     -> 独立 remote_modem 任务
     -> remote_modem_service
     -> bsp_remote_modem
@@ -24,22 +24,25 @@ RS485 不操作 4G UART，解析协议后提交同一个 App 请求即可。
 ## 流程及成功标准
 
 启动：等待启动通知 → 稳定 2 秒 → 进入配置模式 → 查询 SIM、IMEI、ICCID、IMSI、
-注册 ID、连接状态（不查询 CSQ） → 每项 OK 后将结果存入 RAM → 确认退出配置模式。
+注册 ID、连接状态、主通道 TCP 服务器（不查询 CSQ） → 将有效回读结果存入 RAM → 确认退出配置模式。
 只有读到有效的 16 位注册 ID 才放行业务收发；没有 ID 时等待 RS485 配置。
 如果通知已在 UART DMA 启动前发出，则最多等待 30 秒后主动查询，避免无限等待。
 
-手动配置：接受并复制 16 字节 ID → 停止接受普通发送 → 进入配置模式 →
+手动配置：接受并复制 16 字节 ID 和 TCP 服务器参数 → 停止接受普通发送 → 进入配置模式 →
 逐项设置 → 保存 → 重启收到 OK → 等待启动通知 → 重走启动读取 →
 核对读取的 ID 与请求一致 → 退出收到 OK → 报告配置成功、恢复正常通信。
 启动等待期间已收到 `CFG:`，模块就绪后直接写配置，跳过首次身份查询。
 已开始启动读取时，等当前 AT 命令结束；若模块还在 AT 模式，直接从写入步骤继续。
 
 配置项沿用已验证流程：透传、关闭 Modbus/HEX 转换、60 秒心跳 `www.usr.cn`、
-请求 ID、TCP 服务器 `62195.cnsh.iot-tcp.com:15000`、关闭副服务器、
+请求 ID、请求中的 TCP 服务器（地址和端口缺省时分别用 `62195.cnsh.iot-tcp.com`、`15000`）、关闭副服务器、
 已板测的关闭安全选项、开启状态上报、保存及重启。
 心跳在 BSP 转换为原有 HEX 命令，Service 持有实际业务内容。
 
-每条指令严格等待 OK；ERROR、超时、查询结果缺失或 ID 回读不一致都不能报告成功。
+写入及必要查询严格等待 OK；ERROR、超时、必要查询结果缺失或 ID 回读不一致都不能报告成功。
+服务器回读仅用于维护查询：有终止应答但没有有效 TCP 端点时，继续退出配置模式；
+`CFG:4G,READ,CONFIG` 此时返回 `CFG:ERR`。串口报错或超时仍走原有恢复路径。
+本地查询只使用已确认的 RAM 缓存。
 SIM 未识别时跳过剩余身份查询，先退出 AT 模式，再等待 60 秒；上电首次失败后最多自动重试两次。
 重试耗尽后仍可接受人工 `CFG:`，读到 SIM 就绪后清除这次的重试计数。
 重启前没收到 OK，即使收到启动通知，也保留本次配置失败的结果。
@@ -53,15 +56,16 @@ IMEI、ICCID、IMSI 及必要查询的数据格式必须有效，不能仅用一
 ## 请求与数据接口
 
 `remote_modem_app_init(&modem_io)` 在系统初始化时创建任务并注入卡口、寄存器读取及文件接收入口；
-初始化前需完成日志和 LED 初始化。注册 ID 由 RS485 下发。
+初始化前需完成日志和 LED 初始化。注册 ID 可由本地 RS485 从机口或 Wi-Fi TCP `8080` 下发。
 
-原 RS485 口另收独立维护行 `CFG:<16位注册ID>\r\n`，结尾发送实际的 CR、LF。
-仅在帧起点识别 `CFG:`，不修改卡口协议。维护行没有地址，配置时只连接目标板。
-`06_Component/Protocol/proto_rx` 分流接收到的字节；`proto_config` 处理维护行的格式和回包，Comm App 分发解析结果。
+以上两个入口都接收 [CFG 维护命令](CFG维护协议.md)：`CFG:4G,SET,{"access_id":"0123456789ABCDEF"}\r\n`，
+结尾发送实际的 CR、LF。
+仅在帧起点识别 `CFG:`，不修改卡口协议。维护行没有地址，使用 RS485 配置时只连接目标板。
+`06_Component/Protocol/proto_rx` 分流接收到的字节；`proto_config` 处理维护行的格式和回包，通讯 Service 调用共用的配置回调。
 `CFG:ACCEPTED` 表示入队，`CFG:BUSY` 表示当前不能接配置，`CFG:ERR` 表示格式错误或接口不可用。
 实际结果看 4G 配置完成或失败日志。
 
-`remote_modem_app_config_request(id, size)`：任务上下文、立即返回。
+`remote_modem_app_config_request(id, size, host, port)`：任务上下文、立即返回。
 ID 必须为 16 个字母或数字。成功表示请求已接受，实际开始/完成由任务日志及状态区分。
 App 和 Service 分别复制到各自固定存储，调用者返回后可复用原始数据。
 
@@ -73,8 +77,10 @@ App 和 Service 分别复制到各自固定存储，调用者返回后可复用�
 `last_request_error`，业务发送失败同时关闭正常模式并进入恢复。
 配置期间不缓存或发送业务数据，不因持续普通 RX 无限推迟进入配置。
 
-`remote_modem_app_status_get()` 与 `remote_modem_app_identity_get()` 读取受短临界区
-保护的快照；使用身份字段前检查 `valid_mask`。忙状态同时覆盖已接受、尚未执行的请求。
+`remote_modem_app_status_get()` 读取受短临界区保护的状态快照；使用身份字段前检查 `valid_mask`。
+本地维护命令 `CFG:4G,READ,IDENTITY` 通过 `remote_modem_app_identity_get()` 读取上电流程缓存的
+IMEI、ICCID、IMSI。配置已排队或读取未完成时回 `CFG:BUSY`，三个字段未全部确认时回 `CFG:ERR`。
+该命令不要求已配置注册 ID，也不触发 AT 命令。
 `last_error` 与失败阶段/步骤记录最近流程错误，恢复后仍可查询；新的配置清除旧错误。
 
 注册并连线后，4G 任务负责组帧和回包；寄存器回调只读取共享 RAM 快照，无串口操作。
@@ -116,7 +122,7 @@ App 和 Service 分别复制到各自固定存储，调用者返回后可复用�
 不支持写寄存器、回显或主动上报。另支持[完整卡口协议](卡口多串口接入.md)和独立的
 [文件传输协议](file_transfer_protocol.md)。卡口在 4G 任务内调用共用业务入口并原口应答；
 板级媒体任务持有文件会话和固件暂存流程。文件传输期间暂停 4G 上的卡口和 Modbus。
-`CFG:` 只从本地 RS485 从机口进入。
+4G 透传不接收 `CFG:`；维护命令走本地 RS485 从机口或 Wi-Fi TCP `8080`。
 
 | 读取 | 发送 HEX | 正常回包 |
 | --- | --- | --- |
@@ -139,5 +145,5 @@ RS485 从机口和 4G 复用寄存器读回调与卡口业务入口，各自独�
 
 当前接收边界：模块通知由驱动解析，原始字节仍会进入 4G 的透传分流。
 App 不解析 AT 状态文本，也不把单次 UART 接收当成一个业务帧。
-独立的 RS485 `CFG:` 维护命令调用 `remote_modem_app_config_request()`。
+独立的 `CFG:` 维护入口调用 `remote_modem_app_config_request()`。
 主机查询使用的第二路 485 不参与 4G 配置。
