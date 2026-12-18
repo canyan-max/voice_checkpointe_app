@@ -784,6 +784,21 @@ platform_err_t audio_import_app_catalog_check(uint32_t id) {
     return ret;
 }
 
+platform_err_t audio_import_app_catalog_snapshot(audio_catalog_t *p_snapshot) {
+    if (NULL == p_snapshot) {
+        return PLATFORM_ERR_PARAM;
+    }
+    p_snapshot->count = 0U;
+    taskENTER_CRITICAL();
+    const platform_err_t ret = s_catalog_result;
+    if (PLATFORM_ERR_OK == ret) {
+        memcpy(p_snapshot->ids, s_catalog.ids, s_catalog.count * sizeof(s_catalog.ids[0]));
+        p_snapshot->count = s_catalog.count;
+    }
+    taskEXIT_CRITICAL();
+    return ret;
+}
+
 uint8_t audio_import_app_request(const qspi_access_t           *p_lock,
                                  const audio_import_app_media_t *p_media,
                                  audio_import_save_config_t      pf_config_save) {

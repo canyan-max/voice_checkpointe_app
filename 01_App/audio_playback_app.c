@@ -17,6 +17,7 @@
 #include "ff.h"
 #include "audio_playback_app.h"
 #include "audio_catalog_service.h"
+#include "audio_import_app.h"
 #include "audio_pcm_block.h"
 #include "audio_player_service.h"
 #include "checkpoint_config.h"
@@ -111,11 +112,6 @@ typedef struct AUDIO_APP_DECODE_COMMAND_T
     uint32_t            sd_generation;
     uint32_t            track_id;
 } audio_app_decode_command_t;
-
-typedef struct AUDIO_APP_CATALOG_SCAN_T {
-    audio_catalog_t *p_catalog;
-    uint8_t          overflow;
-} audio_app_catalog_scan_t;
 
 typedef struct AUDIO_APP_PLAYER_RUNTIME_T {
     uint32_t                   session_id;
@@ -255,47 +251,6 @@ static const audio_data_source_t audio_app_default_source =
 static const qspi_access_t *p_audio_app_storage_access;
 /* Player task owns the snapshot. Only track IDs are retained between songs. */
 static audio_catalog_t s_stored_catalog;
-
-static void audio_app_catalog_visit(const char *p_name, void *p_context) {
-    audio_app_catalog_scan_t *p_scan = p_context;
-    if (NULL == p_scan || 0U != p_scan->overflow) {
-        return;
-    }
-    const uint32_t id = audio_catalog_stored_id_get(p_name);
-    if (0U != id && 0U == audio_catalog_add(p_scan->p_catalog, id)) {
-        p_scan->overflow = 1U;
-    }
-}
-
-static uint8_t audio_app_catalog_load(audio_catalog_t *p_catalog) {
-    if (NULL == p_catalog || NULL == p_audio_app_storage_access) {
-        return 0U;
-    }
-    p_catalog->count = 0U;
-    if (0U == p_audio_app_storage_access->pf_lock(AUDIO_APP_STORAGE_OPEN_LOCK_MS)) {
-        plat_log_w("MP3 sequence_catalog_failed reason=lock_timeout");
-        return 0U;
-    }
-    audio_app_catalog_scan_t scan = {.p_catalog = p_catalog};
-    const storage_filesystem_service_ret_t
-        ret = storage_filesystem_service_directory_visit_files(AUDIO_LIBRARY_DIRECTORY,
-                                                               audio_app_catalog_visit, &scan);
-    p_audio_app_storage_access->pf_unlock();
-
-    if (STORAGE_FILESYSTEM_SERVICE_RET_NOT_FOUND == ret ||
-        (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret && 0U == p_catalog->count)) {
-        plat_log_i("MP3 sequence_empty");
-    } else if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret) {
-        plat_log_w("MP3 sequence_catalog_failed ret=%u", (unsigned int)ret);
-    } else if (0U != scan.overflow) {
-        plat_log_w("MP3 sequence_catalog_failed reason=capacity max_tracks=%u",
-                   AUDIO_CATALOG_MAX_TRACKS);
-    } else {
-        return 1U;
-    }
-    p_catalog->count = 0U;
-    return 0U;
-}
 
 static audio_data_status_t audio_app_storage_open(void *p_context) {
     const uint32_t *p_id = p_context;
@@ -1225,9 +1180,18 @@ static void audio_app_play_start(const audio_app_player_command_t *p_command,
     if (AUDIO_APP_PLAYER_COMMAND_PLAY_STORED_SEQUENCE == p_command->type) {
         if (0U != audio_app_decoder_inflight) {
             audio_app_play_reject(p_command, PLATFORM_ERR_BUSY);
-        } else if (0U != audio_app_catalog_load(&s_stored_catalog)) {
-            audio_app_sequence_play_track(p_runtime);
+            return;
         }
+        const platform_err_t ret = audio_import_app_catalog_snapshot(&s_stored_catalog);
+        if (PLATFORM_ERR_OK != ret) {
+            plat_log_w("MP3 sequence_catalog_failed ret=%d", (int32_t)ret);
+            return;
+        }
+        if (0U == s_stored_catalog.count) {
+            plat_log_i("MP3 sequence_empty");
+            return;
+        }
+        audio_app_sequence_play_track(p_runtime);
     } else if (AUDIO_APP_PLAYER_COMMAND_PLAY_MP3 == p_command->type ||
         AUDIO_APP_PLAYER_COMMAND_PLAY_STORED_LOOP == p_command->type) {
         audio_app_mp3_request_handle(p_command, p_runtime);

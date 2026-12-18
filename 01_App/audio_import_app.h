@@ -62,6 +62,8 @@ platform_err_t audio_import_app_catalog_page(uint8_t               offset,
                                              audio_catalog_page_t *p_page);
 /* Zero checks for a nonempty catalog; PARAM indicates no matching track. */
 platform_err_t audio_import_app_catalog_check(uint32_t id);
+/* Copy the sorted track IDs for playback. A failed snapshot has zero tracks. */
+platform_err_t audio_import_app_catalog_snapshot(audio_catalog_t *p_snapshot);
 
 /* Called by the media worker. NULL media selects TF. Media and lock are copied;
  * the media name must remain valid for the batch. */
