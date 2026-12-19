@@ -16,7 +16,7 @@ W [12506 ms] RS485_MASTER sample_failed id=0x08 reason=crc bytes=109
 I [12535 ms] EEPROM saved elapsed_ms=37
 ```
 
-## 首版如何输出
+## 日志格式与输出
 
 - 固件保留 plat_log_* 调用，Keil 不再编译 EasyLogger。每行由一字母等级、正文和 CRLF 组成，默认 INFO、无 ANSI 颜色。记录中的换行和控制字符替换为空格；超长记录以 ... 标记并保留行尾。卡口正常收发归 DEBUG；卡口地址变化、RS485 主机采样状态变化、4G 配置和连接结果仍可在 INFO 查看。4G 保留 AT 失败日志，开机只记录各识别字段是否读到。
 - 本板以 `plat_tick_get_ms()` 读取启动后的毫秒计数，格式为 `I [12480 ms] 正文`。时间在调用处获取，早于后台排队和发送。启动加载器仍使用原来的输出格式。时间戳占用原有记录中的部分正文空间，不增加每条记录的容量。
@@ -54,7 +54,7 @@ void board_logging_init(void) {
 
 用 OS 时，对整个工程定义 `LOGGER_USE_OS=1`。同一对文件负责过滤、格式化并调 `logger_bind()` 绑定的投递函数。投递函数在返回前复制记录，不等待串口；由这个工程的任务消费队列，所以核心里不包含 FreeRTOS。裸机工程若要异步，也可以选择此模式并把消费放在主循环。
 
-- 本板保留 `plat_log_*` 作为项目别名。启动只调用 `board_log_start()`；`project/src/log_uart_port.c` 配置发送中断、提供 UART 回调并调用 `logger_freertos_start(send, context)`。随包提供的 `examples/freertos/logger_freertos.c` 负责 FreeRTOS 静态队列、发送任务和统计，在 Keil 的 `06_Component/Log` 分组中和日志核心一起显示。
+- 本板保留 `plat_log_*` 作为项目别名。未启用 Wi-Fi 时，`board_log_start()` 通过 `project/src/log_uart_port.c` 配置发送中断并调用 `logger_freertos_start(send, context)`；启用 Wi-Fi 时，日志改由 `wifi_app` 投递和发送。随包的 `examples/freertos/logger_freertos.c` 是可移植的 FreeRTOS 队列和发送任务示例。
 - 两种模式的回调都不保留日志记录指针。发送回调在总超时内操作，完整发送返回 `true`；超时或部分发送返回 `false`，返回前解除 DMA 或中断对记录的引用。回调里不再打日志。
 - 默认级别为 INFO。需要详细输出时定义 `LOGGER_MAX_LEVEL=LOGGER_LEVEL_DEBUG`，需要控制 RAM 时可统一设置 `LOGGER_RECORD_BYTES`。本项目去掉 `USE_DEBUG_LOG` 可禁用业务日志和日志任务。
 - UART5 沿用生成的引脚和波特率配置。若生成器今后也定义 `UART5_IRQHandler`，应把转发合并到唯一的中断入口。
@@ -64,4 +64,4 @@ void board_logging_init(void) {
 - 默认每条 192 B（含长度），队列 8 条共 1536 B；任务栈 512 words 共 2048 B，队列与任务控制块共 172 B。Keil map 中日志队列、任务、绑定和板级发送状态共 3789 B 静态 RAM，低于 4 KiB 预算。
 - 每次日志调用使用一条栈上记录。板测时同时关注日志、通讯和轮询任务的栈最低余量；日志任务的统计不能替代其它任务的栈检查。
 - Keil 全量编译通过，0 错误、0 警告。电脑侧已验证只复制两个文件的裸机直发（INFO 和 DEBUG）、记录边界、OS 模式的队列容量、FIFO 和失败统计。UART 超时取消、迟到完成通知和下一行恢复已在板级适配的模拟环境验证。
-- 上板验证：打开板上实际连接的调试串口（当前板测用 COM3，115200），分别触发播报、按键及 RS485，检查输出是否仍有串行穿插，并观察 LOG 统计。启动或密集操作时如果丢弃持续增加，再根据实测调整输出量或队列。
+- 上板验证：按当前固件选择 UART5 文本输出（115200，Wi-Fi 停用时）或 TCP `8081`，分别触发播报、按键与 RS485，并观察相应的丢弃统计。启动或密集操作时如果丢弃持续增加，再根据实测调整输出量或队列。

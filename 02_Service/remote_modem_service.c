@@ -123,6 +123,10 @@ uint8_t remote_modem_service_data_ready(const remote_modem_status_t *p_status) {
             0U != (p_status->identity.valid_mask & REMOTE_MODEM_IDENTITY_ID));
 }
 
+static uint8_t remote_stage_is_faulted(remote_modem_stage_t stage) {
+    return (REMOTE_MODEM_STAGE_RETRY_WAIT == stage || REMOTE_MODEM_STAGE_FAULT == stage);
+}
+
 uint8_t remote_modem_service_config_ready(const remote_modem_status_t *p_status) {
     if (NULL == p_status || REMOTE_MODEM_CONFIG_RUNNING == p_status->config_result) {
         return 0U;
@@ -130,7 +134,7 @@ uint8_t remote_modem_service_config_ready(const remote_modem_status_t *p_status)
     return (REMOTE_MODEM_STAGE_BOOT_WAIT == p_status->stage ||
             REMOTE_MODEM_STAGE_STARTUP_READ == p_status->stage ||
             REMOTE_MODEM_STAGE_NORMAL == p_status->stage ||
-            REMOTE_MODEM_STAGE_FAULT == p_status->stage);
+            0U != remote_stage_is_faulted(p_status->stage));
 }
 
 static void
@@ -161,8 +165,34 @@ static void remote_record_failure(remote_modem_service_t *s, platform_err_t erro
 }
 
 static void remote_retry_wait(remote_modem_service_t *s, uint32_t now_ms) {
-    s->status.stage   = REMOTE_MODEM_STAGE_FAULT;
+    if (0U != s->status.sim_unavailable) {
+        if (0U == s->status.sim_retries_left) {
+            s->status.stage = REMOTE_MODEM_STAGE_FAULT;
+            return;
+        }
+        s->retry_delay_ms = REMOTE_SIM_RETRY_DELAY_MS;
+        s->retry_target   = (REMOTE_MODEM_MODE_NORMAL == s->status.mode)
+                               ? REMOTE_QUIET_READ
+                               : REMOTE_QUIET_RECOVER;
+    } else {
+        s->retry_delay_ms = REMOTE_RETRY_DELAY_MS;
+        s->retry_target   = REMOTE_QUIET_RECOVER;
+    }
+    s->status.stage   = REMOTE_MODEM_STAGE_RETRY_WAIT;
     s->stage_start_ms = now_ms;
+}
+
+static void remote_retry_start(remote_modem_service_t *s, uint32_t now_ms) {
+    /* Leaving the wait for CFG does not spend a SIM retry. */
+    if (0U != s->status.sim_unavailable) {
+        --s->status.sim_retries_left;
+    }
+    /* Keep the silence already observed during the retry delay. */
+    const uint32_t last_rx_ms = s->last_rx_ms;
+    s->flow_start_ms          = now_ms;
+    s->recovery_attempted     = 1U;
+    remote_quiet_start(s, s->retry_target, now_ms);
+    s->last_rx_ms = last_rx_ms;
 }
 
 static void remote_fail(remote_modem_service_t *s, platform_err_t error, uint32_t now_ms) {
@@ -525,7 +555,7 @@ platform_err_t remote_modem_service_poll(remote_modem_service_t *s,
     }
     if(PLATFORM_ERR_OK != result)
     {
-        if(REMOTE_MODEM_STAGE_FAULT != s->status.stage)
+        if(0U == remote_stage_is_faulted(s->status.stage))
         {
             remote_fail(s, result, now_ms);
         }
@@ -549,10 +579,10 @@ platform_err_t remote_modem_service_poll(remote_modem_service_t *s,
         }
     }
     if (0U != (report.events & BSP_REMOTE_MODEM_EVENT_READY) &&
-        (REMOTE_MODEM_STAGE_FAULT != s->status.stage || 0U == s->status.sim_unavailable))
+        (0U == remote_stage_is_faulted(s->status.stage) || 0U == s->status.sim_unavailable))
     {
         if((REMOTE_MODEM_STAGE_NORMAL == s->status.stage) ||
-           (REMOTE_MODEM_STAGE_FAULT == s->status.stage))
+           (0U != remote_stage_is_faulted(s->status.stage)))
         {
             s->flow_start_ms      = now_ms;
             s->recovery_attempted = 0U;
@@ -596,25 +626,13 @@ platform_err_t remote_modem_service_poll(remote_modem_service_t *s,
         return PLATFORM_ERR_OK;
     }
     if (REMOTE_MODEM_STAGE_FAULT == s->status.stage) {
-        const uint8_t  sim_retry = s->status.sim_unavailable;
-        const uint32_t delay_ms  = (0U != sim_retry) ? REMOTE_SIM_RETRY_DELAY_MS
-                                                     : REMOTE_RETRY_DELAY_MS;
-        if ((0U != sim_retry && 0U == s->status.sim_retries_left) ||
-            (now_ms - s->stage_start_ms) < delay_ms) {
+        return PLATFORM_ERR_OK;
+    }
+    if (REMOTE_MODEM_STAGE_RETRY_WAIT == s->status.stage) {
+        if ((now_ms - s->stage_start_ms) < s->retry_delay_ms) {
             return PLATFORM_ERR_OK;
         }
-        if (0U != sim_retry) {
-            --s->status.sim_retries_left;
-        }
-        /* Keep the silence already observed during the retry delay. */
-        const uint32_t last_rx_ms = s->last_rx_ms;
-        const uint8_t  target     = (0U != sim_retry && REMOTE_MODEM_MODE_NORMAL == s->status.mode)
-                                        ? REMOTE_QUIET_READ
-                                        : REMOTE_QUIET_RECOVER;
-        s->flow_start_ms          = now_ms;
-        s->recovery_attempted     = 1U;
-        remote_quiet_start(s, target, now_ms);
-        s->last_rx_ms = last_rx_ms;
+        remote_retry_start(s, now_ms);
     }
     if((now_ms - s->flow_start_ms) >= REMOTE_FLOW_TIMEOUT_MS)
     {

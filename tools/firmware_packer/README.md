@@ -24,12 +24,13 @@
 恰好使用相同地址布局的其他工程，输入应选用本工程 Keil 输出的原始 APP BIN。
 VCP2 对固件做签名和完整性校验，镜像仍是明文。
 
-USB APP 在按 SW2 后先验签，然后暂存镜像并对 QSPI 回读数据计算 SHA-256。
-摘要一致后才提交镜像原有的 CRC32 和升级标志；Boot 无需改动。
-新版 APP 只接受 VCP2。发布公钥编入 `00_Project_Config/board_ota_public_key.h`。
+当前 APP 的 U 盘、TF 卡和 4G 升级都只接受 VCP2。APP 先验签，然后暂存镜像并对 QSPI
+回读数据计算 SHA-256；摘要一致后才提交镜像 CRC32 和升级标志。现场按键和安装流程见
+[USB / TF 卡升级与 Boot 交接](../../99_Doc/USB固件升级_APP与Boot交接记录.md)，远程传输见
+[4G 文件传输](../../99_Doc/file_transfer_protocol.md)。发布公钥编入 `00_Project_Config/board_ota_public_key.h`。
 从联调公钥首次切换到发布公钥时，用烧录器下载新版 APP 并保留 Boot。以后继续使用
 与板端公钥配对的发布私钥签包。私钥只留在发布机器，不能进入仓库、设备或 U 盘。
-APP 侧验签保护 USB 入口；当前 Boot 仍信任 QSPI 的原有记录。
+Boot 从 QSPI 按升级记录校验并安装原始镜像，不解析 VCP2 包头。
 
 ## V2 文件格式
 

@@ -1552,7 +1552,7 @@ static void audio_app_player_commands_process(
 }
 
 static void audio_app_voice_synthesis_process(const audio_app_player_runtime_t *p_runtime) {
-    bsp_voice_synthesis_event_t event = BSP_VOICE_SYNTHESIS_EVENT_NONE;
+    audio_player_voice_event_t  event = AUDIO_PLAYER_VOICE_EVENT_NONE;
     platform_err_t              ret   = PLATFORM_ERR_OK;
 
     if(AUDIO_PLAYER_SERVICE_STATE_PLAYING_VOICE_SYNTHESIS !=
@@ -1565,8 +1565,8 @@ static void audio_app_voice_synthesis_process(const audio_app_player_runtime_t *
     ret = audio_player_service_voice_synthesis_process(
         &audio_app_player_service, plat_tick_get_ms(), &event);
     if (PLATFORM_ERR_OK != ret) {
-        if (0U != (event & BSP_VOICE_SYNTHESIS_EVENT_INITIALIZED)) {
-            plat_log_e("Voice synthesis aborted: chip reported initialization during playback");
+        if (0U != (event & AUDIO_PLAYER_VOICE_EVENT_INTERRUPTED)) {
+            plat_log_e("Voice synthesis interrupted during playback, ret=%d", (int32_t)ret);
         } else {
             plat_log_e("Voice synthesis process failed, ret=%d", (int32_t)ret);
         }
@@ -1576,12 +1576,10 @@ static void audio_app_voice_synthesis_process(const audio_app_player_runtime_t *
         audio_app_voice_request_finish(ret);
         return;
     }
-    if(0U != (event & BSP_VOICE_SYNTHESIS_EVENT_COMMAND_ACCEPTED))
-    {
+    if (0U != (event & AUDIO_PLAYER_VOICE_EVENT_ACCEPTED)) {
         plat_log_i("Voice synthesis command accepted");
     }
-    if(0U != (event & BSP_VOICE_SYNTHESIS_EVENT_COMMAND_REJECTED))
-    {
+    if (0U != (event & AUDIO_PLAYER_VOICE_EVENT_REJECTED)) {
         plat_log_e("Voice synthesis command rejected");
         if (0U == preserve_presentation) {
             audio_app_voice_presentation_abort();
@@ -1589,12 +1587,10 @@ static void audio_app_voice_synthesis_process(const audio_app_player_runtime_t *
         audio_app_voice_request_finish(PLATFORM_ERR_HW);
         return;
     }
-    if(0U != (event & BSP_VOICE_SYNTHESIS_EVENT_SPEAKING))
-    {
+    if (0U != (event & AUDIO_PLAYER_VOICE_EVENT_SPEAKING)) {
         plat_log_i("Voice synthesis speaking");
     }
-    if(0U != (event & BSP_VOICE_SYNTHESIS_EVENT_IDLE))
-    {
+    if (0U != (event & AUDIO_PLAYER_VOICE_EVENT_COMPLETED)) {
         plat_log_i("Voice synthesis playback complete");
         if (0U == preserve_presentation) {
             audio_app_voice_presentation_finish();

@@ -33,7 +33,8 @@ typedef enum REMOTE_FILE_STAGE_T {
     REMOTE_FILE_IDLE = 0U,
     REMOTE_FILE_HEADER,
     REMOTE_FILE_IMAGE,
-    REMOTE_FILE_RESULT,
+    REMOTE_FILE_REPORT_RESULT,
+    REMOTE_FILE_REBOOT_WAIT,
 } remote_file_stage_t;
 
 typedef enum REMOTE_FILE_TX_T {
@@ -60,14 +61,12 @@ typedef struct REMOTE_FILE_SESSION_T {
     uint32_t            erase_wait_started_ms;
     uint32_t            erase_last_progress_ms;
     uint32_t            erase_wait_report_ms;
-    uint32_t            result_ms;
-    uint32_t            reported_ms;
+    uint32_t            result_stage_started_ms;
     uint16_t            requested;
     uint8_t             attempts;
     uint8_t             read_pending;
     uint8_t             read_timed_out;
     uint8_t             erase_waiting;
-    uint8_t             report_confirmed;
 } remote_file_session_t;
 
 /* variables ------------------------------------------------------------------------------------*/
@@ -80,6 +79,7 @@ static remote_file_message_t s_message;
 static remote_file_session_t s_session;
 static remote_file_send_t    pf_send_frame;
 static uint8_t               s_active;
+/* The modem callback updates TX state; the media task owns the session stage. */
 static remote_file_tx_t      s_result_tx;
 
 /* private functions ----------------------------------------------------------------------------*/
@@ -120,9 +120,9 @@ static platform_err_t remote_file_send(uint8_t               command,
 }
 
 static void remote_file_finish(proto_file_result_t result) {
-    s_session.stage     = REMOTE_FILE_RESULT;
-    s_session.result    = result;
-    s_session.result_ms = plat_tick_get_ms();
+    s_session.stage                   = REMOTE_FILE_REPORT_RESULT;
+    s_session.result                  = result;
+    s_session.result_stage_started_ms = plat_tick_get_ms();
     remote_file_tx_set(REMOTE_FILE_TX_IDLE);
     plat_log_i("REMOTE_FILE result=%u bytes=%lu/%lu stack_free=%lu words", (unsigned int)result,
                (unsigned long)s_session.offset, (unsigned long)s_session.size,
@@ -135,24 +135,25 @@ static void remote_file_release(void) {
     remote_file_set_active(0U);
 }
 
+static void remote_file_reboot(uint8_t result_sent) {
+    plat_log_i("REMOTE_FILE rebooting into Boot; result sent=%u", (unsigned int)result_sent);
+    plat_system_reset();
+}
+
 static void remote_file_report_poll(uint32_t now_ms) {
     const remote_file_tx_t tx = remote_file_tx_state();
-    if (REMOTE_FILE_TX_SENT == tx && 0U == s_session.report_confirmed) {
+    if (REMOTE_FILE_TX_SENT == tx) {
         if (PROTO_FILE_OK != s_session.result) {
             remote_file_release();
-            return;
+        } else {
+            s_session.stage                   = REMOTE_FILE_REBOOT_WAIT;
+            s_session.result_stage_started_ms = now_ms;
         }
-        s_session.report_confirmed = 1U;
-        s_session.reported_ms      = now_ms;
+        return;
     }
-    const uint8_t expired = (0U != s_session.report_confirmed)
-                                ? (now_ms - s_session.reported_ms) >= REMOTE_FILE_REBOOT_DELAY_MS
-                                : (now_ms - s_session.result_ms) >= REMOTE_FILE_RESULT_TIMEOUT_MS;
-    if (0U != expired) {
+    if ((now_ms - s_session.result_stage_started_ms) >= REMOTE_FILE_RESULT_TIMEOUT_MS) {
         if (PROTO_FILE_OK == s_session.result) {
-            plat_log_i("REMOTE_FILE rebooting into Boot; result sent=%u",
-                       (unsigned int)s_session.report_confirmed);
-            plat_system_reset();
+            remote_file_reboot(0U);
             return;
         }
         /* Do not reuse the callback state if a modem command can still complete. */
@@ -374,10 +375,21 @@ void remote_file_app_poll(uint8_t local_busy, uint8_t storage_ready) {
         remote_file_start(local_busy, storage_ready);
     }
 
-    if (REMOTE_FILE_RESULT == s_session.stage) {
-        remote_file_report_poll(now_ms);
-    } else if (REMOTE_FILE_IDLE != s_session.stage) {
-        remote_file_upgrade_poll();
+    switch (s_session.stage) {
+        case REMOTE_FILE_IDLE:
+            break;
+        case REMOTE_FILE_HEADER:
+        case REMOTE_FILE_IMAGE:
+            remote_file_upgrade_poll();
+            break;
+        case REMOTE_FILE_REPORT_RESULT:
+            remote_file_report_poll(now_ms);
+            break;
+        case REMOTE_FILE_REBOOT_WAIT:
+            if ((now_ms - s_session.result_stage_started_ms) >= REMOTE_FILE_REBOOT_DELAY_MS) {
+                remote_file_reboot(1U);
+            }
+            break;
     }
 }
 

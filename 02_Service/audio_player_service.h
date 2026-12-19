@@ -35,17 +35,32 @@ typedef enum AUDIO_PLAYER_SERVICE_STATE_T
     AUDIO_PLAYER_SERVICE_STATE_ERROR
 } audio_player_service_state_t;
 
+typedef enum AUDIO_PLAYER_VOICE_PHASE_T {
+    AUDIO_PLAYER_VOICE_WAIT_CONFIRM = 0U,
+    AUDIO_PLAYER_VOICE_WAIT_END,
+    AUDIO_PLAYER_VOICE_HANDOFF_WAIT_BUSY,
+    AUDIO_PLAYER_VOICE_HANDOFF_WAIT_IDLE,
+    AUDIO_PLAYER_VOICE_ROUND_GAP,
+} audio_player_voice_phase_t;
+
+typedef enum AUDIO_PLAYER_VOICE_EVENT_T {
+    AUDIO_PLAYER_VOICE_EVENT_NONE        = 0U,
+    AUDIO_PLAYER_VOICE_EVENT_ACCEPTED    = (1U << 0U),
+    AUDIO_PLAYER_VOICE_EVENT_SPEAKING    = (1U << 1U),
+    AUDIO_PLAYER_VOICE_EVENT_COMPLETED   = (1U << 2U),
+    AUDIO_PLAYER_VOICE_EVENT_REJECTED    = (1U << 3U),
+    AUDIO_PLAYER_VOICE_EVENT_INTERRUPTED = (1U << 4U),
+} audio_player_voice_event_t;
+
+/* phase_started_ms is shared by all phases in one round, until the gap. */
 typedef struct AUDIO_PLAYER_VOICE_SESSION_T {
     const uint8_t                 *p_text;
     bsp_voice_synthesis_encoding_t encoding;
+    audio_player_voice_phase_t     phase;
     uint32_t                       phase_started_ms;
     uint32_t                       send_timeout_ms;
     uint16_t                       text_size;
     uint8_t                        remaining;
-    uint8_t                        waiting_next;
-    uint8_t                        round_confirmed;
-    uint8_t                        require_busy_cycle;
-    uint8_t                        busy_seen;
 } audio_player_voice_session_t;
 
 typedef struct AUDIO_PLAYER_SERVICE_T {
@@ -98,11 +113,13 @@ platform_err_t audio_player_service_voice_synthesis_start(
     uint32_t                       now_ms,
     uint32_t                       timeout_ms);
 
-/* Forward IDLE to the caller only after the last round ends. */
-platform_err_t audio_player_service_voice_synthesis_process(
-    audio_player_service_t      *p_service,
-    uint32_t                     now_ms,
-    bsp_voice_synthesis_event_t *p_event);
+/* Reports playback events, which may be combined in one poll.
+ * COMPLETED means the whole request ended. REJECTED means the request was
+ * declined and cleanup succeeded. Other failures return an error, with
+ * INTERRUPTED set if playback was reset. */
+platform_err_t audio_player_service_voice_synthesis_process(audio_player_service_t     *p_service,
+                                                            uint32_t                    now_ms,
+                                                            audio_player_voice_event_t *p_event);
 
 platform_err_t audio_player_service_refill(
     audio_player_service_t  *p_service,

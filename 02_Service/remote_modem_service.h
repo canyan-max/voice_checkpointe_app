@@ -38,7 +38,8 @@ typedef enum
     REMOTE_MODEM_STAGE_RECOVER_ENTER,
     REMOTE_MODEM_STAGE_RECOVER_EXIT,
     REMOTE_MODEM_STAGE_NORMAL,
-    REMOTE_MODEM_STAGE_FAULT
+    REMOTE_MODEM_STAGE_FAULT,
+    REMOTE_MODEM_STAGE_RETRY_WAIT
 } remote_modem_stage_t;
 typedef enum
 {
@@ -79,10 +80,12 @@ typedef struct
     uint32_t              stage_start_ms;
     uint32_t              last_rx_ms;
     uint32_t              flow_start_ms;
+    uint32_t              retry_delay_ms; /* Used only in RETRY_WAIT. */
     uint8_t               initialized;
     uint8_t               pending;
     uint8_t               recovery_attempted;
     uint8_t               quiet_target;
+    uint8_t               retry_target;
     uint8_t               boot_ready;
     uint8_t               config_takeover;
 } remote_modem_service_t;

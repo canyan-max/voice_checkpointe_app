@@ -319,9 +319,9 @@ static void remote_receive_handle(uint32_t now_ms)
                                                       &size);
     if(PLATFORM_ERR_OK != result)
     {
-        /* Fault latch suppresses repeated UART errors; log only a transition.
-         */
-        if(REMOTE_MODEM_STAGE_FAULT != remote_snapshot.modem.stage)
+        /* Suppress repeated UART errors while waiting or after retries stop. */
+        if(REMOTE_MODEM_STAGE_RETRY_WAIT != remote_snapshot.modem.stage &&
+           REMOTE_MODEM_STAGE_FAULT != remote_snapshot.modem.stage)
         {
             plat_log_e("4G flow failed, stage=%u step=%u ret=%d",
                        (unsigned int)remote_service.status.failed_stage,
@@ -337,12 +337,11 @@ static void remote_progress_report(remote_modem_stage_t         *p_stage,
     if(*p_stage != remote_service.status.stage)
     {
         *p_stage = remote_service.status.stage;
-        if (REMOTE_MODEM_STAGE_FAULT == *p_stage && 0U != remote_service.status.sim_unavailable) {
-            const uint8_t retries_left = remote_service.status.sim_retries_left;
-            if (0U != retries_left) {
+        if (0U != remote_service.status.sim_unavailable) {
+            if (REMOTE_MODEM_STAGE_RETRY_WAIT == *p_stage) {
                 plat_log_w("4G SIM not ready: retry in 60 s, attempts left=%u",
-                           (unsigned int)retries_left);
-            } else {
+                           (unsigned int)remote_service.status.sim_retries_left);
+            } else if (REMOTE_MODEM_STAGE_FAULT == *p_stage) {
                 plat_log_w("4G SIM not ready: automatic retries exhausted");
             }
         }
@@ -524,6 +523,7 @@ static platform_err_t remote_read_state_locked(void) {
     switch (remote_snapshot.modem.stage) {
         case REMOTE_MODEM_STAGE_NORMAL:
             return PLATFORM_ERR_OK;
+        case REMOTE_MODEM_STAGE_RETRY_WAIT:
         case REMOTE_MODEM_STAGE_FAULT:
             return PLATFORM_ERR_HW;
         default:

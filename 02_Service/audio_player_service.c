@@ -174,27 +174,25 @@ platform_err_t audio_player_service_unmute(
     return ret;
 }
 
-static platform_err_t
-audio_player_service_voice_round_start(audio_player_voice_session_t *p_voice,
-                                       uint32_t                      now_ms) {
+static platform_err_t audio_player_service_voice_round_start(audio_player_voice_session_t *p_voice,
+                                                             audio_player_voice_phase_t    phase,
+                                                             uint32_t                      now_ms) {
     platform_err_t ret = bsp_voice_synthesis_speak(p_voice->encoding,
                                                    p_voice->p_text,
                                                    p_voice->text_size,
                                                    p_voice->send_timeout_ms);
     if (PLATFORM_ERR_OK == ret) {
+        p_voice->phase            = phase;
         p_voice->phase_started_ms = now_ms;
-        p_voice->waiting_next     = 0U;
-        p_voice->round_confirmed  = 0U;
-        p_voice->busy_seen        = 0U;
     }
     return ret;
 }
 
 static platform_err_t
 audio_player_service_voice_cancel(audio_player_service_t *p_service) {
-    uint8_t waiting_next = p_service->voice.waiting_next;
-    p_service->voice     = (audio_player_voice_session_t){0};
-    if (0U != waiting_next) {
+    const audio_player_voice_phase_t phase = p_service->voice.phase;
+    p_service->voice                       = (audio_player_voice_session_t){0};
+    if (AUDIO_PLAYER_VOICE_ROUND_GAP == phase) {
         /* The previous round is already idle. */
         return PLATFORM_ERR_OK;
     }
@@ -323,9 +321,11 @@ platform_err_t audio_player_service_voice_synthesis_start(
         .send_timeout_ms = timeout_ms,
         .text_size       = text_size,
         .remaining       = (0U == repeat_count) ? 1U : repeat_count,
-        .require_busy_cycle = p_service->voice_handoff_pending,
     };
-    ret = audio_player_service_voice_round_start(&p_service->voice, now_ms);
+    const audio_player_voice_phase_t phase = (0U != p_service->voice_handoff_pending)
+                                                 ? AUDIO_PLAYER_VOICE_HANDOFF_WAIT_BUSY
+                                                 : AUDIO_PLAYER_VOICE_WAIT_CONFIRM;
+    ret = audio_player_service_voice_round_start(&p_service->voice, phase, now_ms);
     if (PLATFORM_ERR_OK != ret) {
         (void)audio_player_service_voice_finish(p_service);
         return ret;
@@ -335,77 +335,89 @@ platform_err_t audio_player_service_voice_synthesis_start(
     return PLATFORM_ERR_OK;
 }
 
-platform_err_t audio_player_service_voice_synthesis_process(
-    audio_player_service_t      *p_service,
-    uint32_t                     now_ms,
-    bsp_voice_synthesis_event_t *p_event) {
-    platform_err_t ret;
-
+platform_err_t audio_player_service_voice_synthesis_process(audio_player_service_t     *p_service,
+                                                            uint32_t                    now_ms,
+                                                            audio_player_voice_event_t *p_event) {
     if ((NULL == p_service) || (NULL == p_event)) {
         return PLATFORM_ERR_PARAM;
     }
+    *p_event = AUDIO_PLAYER_VOICE_EVENT_NONE;
     if (AUDIO_PLAYER_SERVICE_STATE_PLAYING_VOICE_SYNTHESIS !=
         p_service->state) {
         return PLATFORM_ERR_BUSY;
     }
 
-    audio_player_voice_session_t *p_voice = &p_service->voice;
-    uint32_t elapsed_ms = (uint32_t)(now_ms - p_voice->phase_started_ms);
-    ret                 = bsp_voice_synthesis_poll(p_event);
+    audio_player_voice_session_t *p_voice    = &p_service->voice;
+    const uint32_t                elapsed_ms = now_ms - p_voice->phase_started_ms;
+    bsp_voice_synthesis_event_t   rx_event   = BSP_VOICE_SYNTHESIS_EVENT_NONE;
+    platform_err_t                ret        = bsp_voice_synthesis_poll(&rx_event);
     if (PLATFORM_ERR_OK != ret) {
         p_service->voice_ready = 0U;
-        /* A failed poll may have collected only part of the event history. */
-        *p_event = BSP_VOICE_SYNTHESIS_EVENT_NONE;
         (void)audio_player_service_voice_cancel(p_service);
         (void)audio_player_service_voice_finish(p_service);
         return ret;
     }
 
-    if (0U != (*p_event & BSP_VOICE_SYNTHESIS_EVENT_INITIALIZED)) {
+    if (0U != (rx_event & BSP_VOICE_SYNTHESIS_EVENT_INITIALIZED)) {
         p_service->voice_ready = 0U;
+        *p_event               = AUDIO_PLAYER_VOICE_EVENT_INTERRUPTED;
         (void)audio_player_service_voice_finish(p_service);
         return PLATFORM_ERR_HW;
     }
 
-    if (0U != p_voice->waiting_next) {
-        *p_event = BSP_VOICE_SYNTHESIS_EVENT_NONE;
+    if (AUDIO_PLAYER_VOICE_ROUND_GAP == p_voice->phase) {
         if (elapsed_ms < AUDIO_PLAYER_VOICE_ROUND_GAP_MS) {
             return PLATFORM_ERR_OK;
         }
-        ret = audio_player_service_voice_round_start(p_voice, now_ms);
+        ret = audio_player_service_voice_round_start(p_voice, AUDIO_PLAYER_VOICE_WAIT_CONFIRM,
+                                                     now_ms);
         if (PLATFORM_ERR_OK != ret) {
             (void)audio_player_service_voice_finish(p_service);
         }
         return ret;
     }
 
-    if (0U != (*p_event & BSP_VOICE_SYNTHESIS_EVENT_COMMAND_REJECTED)) {
-        return audio_player_service_voice_finish(p_service);
+    audio_player_voice_event_t events = AUDIO_PLAYER_VOICE_EVENT_NONE;
+    if (0U != (rx_event & BSP_VOICE_SYNTHESIS_EVENT_COMMAND_ACCEPTED)) {
+        events |= AUDIO_PLAYER_VOICE_EVENT_ACCEPTED;
     }
-    if (0U != (*p_event & (BSP_VOICE_SYNTHESIS_EVENT_COMMAND_ACCEPTED |
-                           BSP_VOICE_SYNTHESIS_EVENT_SPEAKING))) {
-        p_voice->round_confirmed = 1U;
+    if (0U != (rx_event & BSP_VOICE_SYNTHESIS_EVENT_COMMAND_REJECTED)) {
+        ret = audio_player_service_voice_finish(p_service);
+        if (PLATFORM_ERR_OK == ret) {
+            *p_event = events | AUDIO_PLAYER_VOICE_EVENT_REJECTED;
+        }
+        return ret;
     }
-    if (0U != p_voice->require_busy_cycle) {
+    if (0U != (rx_event & BSP_VOICE_SYNTHESIS_EVENT_SPEAKING)) {
+        events |= AUDIO_PLAYER_VOICE_EVENT_SPEAKING;
+    }
+    if (AUDIO_PLAYER_VOICE_WAIT_CONFIRM == p_voice->phase &&
+        AUDIO_PLAYER_VOICE_EVENT_NONE != events) {
+        p_voice->phase = AUDIO_PLAYER_VOICE_WAIT_END;
+    }
+
+    uint8_t round_finished = (AUDIO_PLAYER_VOICE_WAIT_END == p_voice->phase &&
+                              0U != (rx_event & BSP_VOICE_SYNTHESIS_EVENT_IDLE));
+    if (AUDIO_PLAYER_VOICE_HANDOFF_WAIT_BUSY == p_voice->phase ||
+        AUDIO_PLAYER_VOICE_HANDOFF_WAIT_IDLE == p_voice->phase) {
         /* A late STOP/STATUS reply can look like the new round's IDLE.
          * After a handoff only the new round's BUSY cycle can complete it. */
-        *p_event = (bsp_voice_synthesis_event_t)((uint32_t)*p_event &
-                                                 ~(uint32_t)BSP_VOICE_SYNTHESIS_EVENT_IDLE);
-        if (0U == p_voice->busy_seen) {
-            ret = bsp_voice_synthesis_busy_get(&p_voice->busy_seen);
-            if (PLATFORM_ERR_OK == ret && 0U == p_voice->busy_seen &&
-                elapsed_ms >= AUDIO_PLAYER_VOICE_HANDOFF_START_TIMEOUT_MS) {
-                ret = PLATFORM_ERR_TIMEOUT;
+        if (AUDIO_PLAYER_VOICE_HANDOFF_WAIT_BUSY == p_voice->phase) {
+            uint8_t busy = 0U;
+            ret          = bsp_voice_synthesis_busy_get(&busy);
+            if (PLATFORM_ERR_OK == ret) {
+                if (0U != busy) {
+                    p_voice->phase = AUDIO_PLAYER_VOICE_HANDOFF_WAIT_IDLE;
+                } else if (elapsed_ms >= AUDIO_PLAYER_VOICE_HANDOFF_START_TIMEOUT_MS) {
+                    ret = PLATFORM_ERR_TIMEOUT;
+                }
             }
         } else {
             ret = bsp_voice_synthesis_idle_confirm();
             if (PLATFORM_ERR_BUSY == ret) {
                 ret = PLATFORM_ERR_OK;
             } else if (PLATFORM_ERR_OK == ret) {
-                p_voice->require_busy_cycle = 0U;
-                p_voice->round_confirmed    = 1U;
-                *p_event = (bsp_voice_synthesis_event_t)((uint32_t)*p_event |
-                                                         (uint32_t)BSP_VOICE_SYNTHESIS_EVENT_IDLE);
+                round_finished = 1U;
             }
         }
         if (PLATFORM_ERR_OK != ret) {
@@ -414,26 +426,25 @@ platform_err_t audio_player_service_voice_synthesis_process(
             return ret;
         }
     }
-    if (0U != (*p_event & BSP_VOICE_SYNTHESIS_EVENT_IDLE)) {
-        if (0U != p_voice->round_confirmed) {
-            p_voice->remaining--;
-            if (0U == p_voice->remaining) {
-                return audio_player_service_voice_finish(p_service);
+    if (0U != round_finished) {
+        p_voice->remaining--;
+        if (0U == p_voice->remaining) {
+            ret = audio_player_service_voice_finish(p_service);
+            if (PLATFORM_ERR_OK == ret) {
+                *p_event = events | AUDIO_PLAYER_VOICE_EVENT_COMPLETED;
             }
-            p_voice->phase_started_ms = now_ms;
-            p_voice->waiting_next     = 1U;
+            return ret;
         }
-        *p_event =
-            (bsp_voice_synthesis_event_t)((uint32_t)*p_event &
-                                          ~(uint32_t)
-                                              BSP_VOICE_SYNTHESIS_EVENT_IDLE);
+        p_voice->phase_started_ms = now_ms;
+        p_voice->phase            = AUDIO_PLAYER_VOICE_ROUND_GAP;
     }
-    if ((0U == p_voice->waiting_next) &&
+    if ((AUDIO_PLAYER_VOICE_ROUND_GAP != p_voice->phase) &&
         (elapsed_ms >= AUDIO_PLAYER_VOICE_ROUND_TIMEOUT_MS)) {
         (void)audio_player_service_voice_cancel(p_service);
         (void)audio_player_service_voice_finish(p_service);
         return PLATFORM_ERR_TIMEOUT;
     }
+    *p_event = events;
     return PLATFORM_ERR_OK;
 }
 
