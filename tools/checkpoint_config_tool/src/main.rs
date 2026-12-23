@@ -34,7 +34,7 @@ const HELP: &str = "卡口配置工具：创建、编辑和查看 USB / TF 卡�
   init 和 decode 不覆盖已有 JSON；可另指定一个 JSON 文件名。
 
 导入到板子：
-  1. 将 checkpoint.cfg 复制到 U 盘或 TF 卡的根目录。
+  1. 将 checkpoint.cfg 复制到 U 盘或 TF 卡的 0-cfg/ 目录。
   2. 长按 SW3 进入资料导入，松手后短按 SW3 选 TF 卡，短按 SW4 选 U 盘。
   3. 导入成功后板子会重启，从 EEPROM 应用新配置。
   板上没有有效配置时采用文件中的 device_id；已有有效配置时保留本机 ID。

@@ -6,6 +6,7 @@
 
 | 要做什么 | 看哪里 |
 | --- | --- |
+| 准备 TF 卡或 U 盘的配置、MP3 和升级目录 | [TF 卡与 U 盘文件命名](TF卡与U盘文件命名.md) |
 | 用 U 盘或 TF 卡导入 MP3，删除曲目或清空曲库 | [MP3 导入与删除](MP3导入与删除.md) |
 | 生成并导入 `checkpoint.cfg` | [配置工具](../tools/checkpoint_config_tool/README.md) |
 | 用 U 盘或 TF 卡升级 | [本地升级步骤](USB固件升级_APP与Boot交接记录.md) |

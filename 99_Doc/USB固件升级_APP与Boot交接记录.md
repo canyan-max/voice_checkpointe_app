@@ -2,7 +2,7 @@
 
 更新日期：2026-12-14。USB、TF 卡和 4G 入口共用 VCP2 验签、QSPI 暂存和 Boot 安装流程。旧板 USB/TF 验证基线：APP `2948a23`（USB）、`3eb07f4`（TF 卡），Boot `a9a5d18`。4G 已初步通过实板验收，见[文件传输协议与板测](file_transfer_protocol.md)。
 
-本地升级：把签名后的 `UPDATE.BIN` 放到 FAT32 U 盘或 TF 卡根目录。长按 SW4 约 1 秒请求停播，松手后进入升级选择；短按 SW3 选 TF 卡，短按 SW4 选 U 盘，再长按 SW4 可取消。长按 SW3 进入资料导入菜单。普通模式下短按 SW3/SW4 调音量。
+本地升级：把签名后的 `UPDATE.BIN` 放到 FAT32 U 盘或 TF 卡的 `2-upgrade/` 目录。长按 SW4 约 1 秒请求停播，松手后进入升级选择；短按 SW3 选 TF 卡，短按 SW4 选 U 盘，再长按 SW4 可取消。长按 SW3 进入资料导入菜单。普通模式下短按 SW3/SW4 调音量。
 
 ## 1. USB / TF 基础板测记录
 

@@ -742,6 +742,11 @@
               <FileType>5</FileType>
               <FilePath>..\..\00_Project_Config\board_ota_public_key.h</FilePath>
             </File>
+            <File>
+              <FileName>board_media_layout.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\00_Project_Config\board_media_layout.h</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

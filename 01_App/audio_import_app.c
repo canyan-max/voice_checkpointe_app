@@ -14,6 +14,7 @@
 #include "task.h"
 #include "ff.h"
 #include "audio_import_app.h"
+#include "board_media_layout.h"
 #include "checkpoint_config_storage.h"
 #include "plat_log.h"
 #include "plat_sys.h"
@@ -26,7 +27,12 @@
 /* 255 UTF-16 units, at most three UTF-8 bytes per unit, plus the log terminator. */
 #define AUDIO_IMPORT_TITLE_CAPACITY (FF_MAX_LFN * 3U + 1U)
 #define AUDIO_IMPORT_NAME_CAPACITY (FF_LFN_BUF + 1U)
-#define AUDIO_IMPORT_PATH_CAPACITY (3U + AUDIO_IMPORT_NAME_CAPACITY)
+#define AUDIO_IMPORT_CONFIG_PATH _T("0:") BOARD_MEDIA_CFG_PATH
+#define AUDIO_IMPORT_MP3_DIRECTORY _T("0:") BOARD_MEDIA_MP3_PATH
+#define AUDIO_IMPORT_MP3_PREFIX AUDIO_IMPORT_MP3_DIRECTORY _T("/")
+#define AUDIO_IMPORT_DELETE_LIST_PATH _T("0:") BOARD_MEDIA_MP3_DELETE_PATH
+#define AUDIO_IMPORT_MP3_PREFIX_LENGTH (sizeof(AUDIO_IMPORT_MP3_PREFIX) / sizeof(TCHAR) - 1U)
+#define AUDIO_IMPORT_PATH_CAPACITY (AUDIO_IMPORT_MP3_PREFIX_LENGTH + AUDIO_IMPORT_NAME_CAPACITY)
 #define AUDIO_IMPORT_CHUNK_BYTES (1024U)
 #define AUDIO_IMPORT_PROGRESS_MS (2000U)
 #define AUDIO_IMPORT_MAX_IDS (128U)
@@ -331,8 +337,8 @@ static uint8_t audio_import_delete_list_parse(uint32_t size) {
 }
 
 static void audio_import_delete_list_step(void) {
-    const TCHAR   path[]   = {s_drive[0U], ':', '/', 'M', 'P', '3', 'D',
-                              'E',         'L', '.', 'T', 'X', 'T', 0U};
+    TCHAR path[]           = AUDIO_IMPORT_DELETE_LIST_PATH;
+    path[0U]               = s_drive[0U];
     const FRESULT open_ret = f_open(&s_file, path, FA_READ);
     if (FR_NO_FILE == open_ret) {
         s_state = AUDIO_IMPORT_CONFIG;
@@ -340,7 +346,8 @@ static void audio_import_delete_list_step(void) {
     }
     s_delete_result = AUDIO_IMPORT_RESULT_FAILED;
     if (FR_OK != open_ret) {
-        plat_log_e("AUDIO_DELETE cannot open MP3DEL.TXT: ret=%u", (unsigned int)open_ret);
+        plat_log_e("AUDIO_DELETE cannot open " BOARD_MEDIA_MP3_DELETE_PATH ": ret=%u",
+                   (unsigned int)open_ret);
         audio_import_complete("delete list rejected");
         return;
     }
@@ -354,7 +361,8 @@ static void audio_import_delete_list_step(void) {
     const FRESULT close_ret = audio_import_source_close();
     if (FR_OK != read_ret || FR_OK != close_ret || got != size ||
         0U == audio_import_delete_list_parse(got)) {
-        plat_log_e("AUDIO_DELETE invalid MP3DEL.TXT: no files deleted (read=%u close=%u)",
+        plat_log_e("AUDIO_DELETE invalid " BOARD_MEDIA_MP3_DELETE_PATH
+                   ": no files deleted (read=%u close=%u)",
                    (unsigned int)read_ret, (unsigned int)close_ret);
         audio_import_complete("delete list rejected");
         return;
@@ -421,10 +429,9 @@ static void audio_import_delete_step(void) {
 }
 
 static void audio_import_entry_open(void) {
+    memcpy(s_source_path, AUDIO_IMPORT_MP3_PREFIX, sizeof(AUDIO_IMPORT_MP3_PREFIX));
     s_source_path[0U] = s_drive[0U];
-    s_source_path[1U] = ':';
-    s_source_path[2U] = '/';
-    memcpy(&s_source_path[3U], s_info.fname, sizeof(s_info.fname));
+    memcpy(&s_source_path[AUDIO_IMPORT_MP3_PREFIX_LENGTH], s_info.fname, sizeof(s_info.fname));
 
     const FRESULT ret = f_open(&s_file, s_source_path, FA_READ);
     if (FR_OK != ret) {
@@ -451,10 +458,10 @@ static void audio_import_entry_open(void) {
 }
 
 static void audio_import_config_step(void) {
-    const TCHAR   path[]   = {s_drive[0U], ':', '/', 'c', 'h', 'e', 'c', 'k', 'p',
-                              'o',         'i', 'n', 't', '.', 'c', 'f', 'g', 0U};
+    TCHAR path[]           = AUDIO_IMPORT_CONFIG_PATH;
+    path[0U]               = s_drive[0U];
     const FRESULT open_ret = f_open(&s_file, path, FA_READ);
-    if (FR_NO_FILE == open_ret) {
+    if (FR_NO_FILE == open_ret || FR_NO_PATH == open_ret) {
         s_state = AUDIO_IMPORT_SCAN;
         return;
     }
@@ -485,6 +492,10 @@ static void audio_import_config_step(void) {
 }
 
 static void audio_import_directory_step(void) {
+    if (0U == s_dir_open) {
+        audio_import_complete("done");
+        return;
+    }
     const FRESULT ret = f_readdir(&s_dir, &s_info);
     if (FR_OK != ret) {
         ++s_failed;
@@ -991,12 +1002,18 @@ uint8_t audio_import_app_request(const qspi_access_t           *p_lock,
                AUDIO_IMPORT_CHUNK_BYTES);
     FRESULT ret = f_mount(&s_fs, s_drive, 1U);
     if (FR_OK == ret) {
-        const TCHAR root[] = {s_drive[0U], ':', '/', 0U};
-        ret                = f_opendir(&s_dir, root);
+        TCHAR directory[] = AUDIO_IMPORT_MP3_DIRECTORY;
+        directory[0U]     = s_drive[0U];
+        ret               = f_opendir(&s_dir, directory);
+        if (FR_NO_PATH == ret) {
+            s_state = AUDIO_IMPORT_CONFIG;
+            return 1U;
+        }
     }
     if (FR_OK != ret) {
         ++s_failed;
-        plat_log_w("AUDIO_IMPORT mount or open root: ret=%u", (unsigned int)ret);
+        plat_log_w("AUDIO_IMPORT mount or open " BOARD_MEDIA_MP3_PATH ": ret=%u",
+                   (unsigned int)ret);
         audio_import_complete("stopped");
         return 0U;
     }

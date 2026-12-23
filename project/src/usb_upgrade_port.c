@@ -14,6 +14,7 @@
 #include "usb_core.h"
 #include "usbh_msc_class.h"
 #include "usb_upgrade_port.h"
+#include "board_media_layout.h"
 #include "firmware_upgrade_app.h"
 #include "plat_log.h"
 #include "plat_sys.h"
@@ -22,7 +23,7 @@
 #define USB_UPGRADE_DRIVE_INDEX (1U)
 #define USB_UPGRADE_SECTOR_BYTES (512U)
 #define USB_UPGRADE_DRIVE _T("1:")
-#define USB_UPGRADE_IMAGE_PATH _T("1:/UPDATE.BIN")
+#define USB_UPGRADE_IMAGE_PATH USB_UPGRADE_DRIVE BOARD_MEDIA_UPGRADE_PATH
 
 /* typedef --------------------------------------------------------------------------------------*/
 
@@ -92,8 +93,9 @@ static platform_err_t usb_upgrade_port_read(void *p_context, uint8_t *p_data, ui
     UINT          received = 0U;
     const FRESULT ret      = f_read(&s_file, p_data, size, &received);
     if (FR_OK != ret || received != size) {
-        plat_log_w("USB_OTA UPDATE.BIN read failed: ret=%u got=%u expected=%lu", (unsigned int)ret,
-                   received, (unsigned long)size);
+        plat_log_w("USB_OTA " BOARD_MEDIA_UPGRADE_FILENAME
+                   " read failed: ret=%u got=%u expected=%lu",
+                   (unsigned int)ret, received, (unsigned long)size);
         return PLATFORM_ERR_HW;
     }
     return PLATFORM_ERR_OK;
@@ -147,10 +149,10 @@ void usb_upgrade_port_request(void) {
         usb_upgrade_port_finish("mount", (unsigned int)ret);
         return;
     }
-    plat_log_i("USB_OTA opening UPDATE.BIN");
+    plat_log_i("USB_OTA opening " BOARD_MEDIA_UPGRADE_PATH);
     ret = f_open(&s_file, USB_UPGRADE_IMAGE_PATH, FA_READ);
     if (FR_OK != ret) {
-        usb_upgrade_port_finish("open UPDATE.BIN", (unsigned int)ret);
+        usb_upgrade_port_finish("open " BOARD_MEDIA_UPGRADE_PATH, (unsigned int)ret);
         return;
     }
     s_file_open        = 1U;
@@ -168,7 +170,8 @@ void usb_upgrade_port_request(void) {
     }
     s_size   = info.image_size;
     s_active = 1U;
-    plat_log_i("USB_OTA staging UPDATE.BIN: version=%lu.%lu.%lu bytes=%lu stack_free=%lu words",
+    plat_log_i("USB_OTA staging " BOARD_MEDIA_UPGRADE_FILENAME
+               ": version=%lu.%lu.%lu bytes=%lu stack_free=%lu words",
                (unsigned long)(info.version >> 16U), (unsigned long)((info.version >> 8U) & 0xFFU),
                (unsigned long)(info.version & 0xFFU), (unsigned long)s_size,
                (unsigned long)uxTaskGetStackHighWaterMark(NULL));

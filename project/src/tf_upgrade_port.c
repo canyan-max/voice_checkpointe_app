@@ -13,6 +13,7 @@
 #include "task.h"
 #include "ff.h"
 #include "tf_upgrade_port.h"
+#include "board_media_layout.h"
 #include "firmware_upgrade_app.h"
 #include "plat_log.h"
 #include "plat_sys.h"
@@ -21,7 +22,7 @@
 /* define   -------------------------------------------------------------------------------------*/
 
 #define TF_UPGRADE_DRIVE _T("0:")
-#define TF_UPGRADE_IMAGE_PATH _T("0:/UPDATE.BIN")
+#define TF_UPGRADE_IMAGE_PATH TF_UPGRADE_DRIVE BOARD_MEDIA_UPGRADE_PATH
 
 /* typedef --------------------------------------------------------------------------------------*/
 
@@ -81,8 +82,9 @@ static platform_err_t tf_upgrade_port_read(void *p_context, uint8_t *p_data, uin
     UINT          received = 0U;
     const FRESULT ret      = f_read(&s_file, p_data, (UINT)size, &received);
     if (FR_OK != ret || received != size) {
-        plat_log_w("TF_OTA UPDATE.BIN read failed: ret=%u got=%u expected=%lu", (unsigned int)ret,
-                   (unsigned int)received, (unsigned long)size);
+        plat_log_w("TF_OTA " BOARD_MEDIA_UPGRADE_FILENAME
+                   " read failed: ret=%u got=%u expected=%lu",
+                   (unsigned int)ret, (unsigned int)received, (unsigned long)size);
         return PLATFORM_ERR_HW;
     }
     return PLATFORM_ERR_OK;
@@ -120,10 +122,10 @@ void tf_upgrade_port_request(void) {
         tf_upgrade_port_fail("mount", (unsigned int)ret);
         return;
     }
-    plat_log_i("TF_OTA mount OK, opening UPDATE.BIN");
+    plat_log_i("TF_OTA mount OK, opening " BOARD_MEDIA_UPGRADE_PATH);
     ret = f_open(&s_file, TF_UPGRADE_IMAGE_PATH, FA_READ);
     if (FR_OK != ret) {
-        tf_upgrade_port_fail("open UPDATE.BIN", (unsigned int)ret);
+        tf_upgrade_port_fail("open " BOARD_MEDIA_UPGRADE_PATH, (unsigned int)ret);
         return;
     }
     s_file_open = 1U;
@@ -143,7 +145,8 @@ void tf_upgrade_port_request(void) {
 
     s_size   = info.image_size;
     s_active = 1U;
-    plat_log_i("TF_OTA staging UPDATE.BIN: version=%lu.%lu.%lu bytes=%lu stack_free=%lu words",
+    plat_log_i("TF_OTA staging " BOARD_MEDIA_UPGRADE_FILENAME
+               ": version=%lu.%lu.%lu bytes=%lu stack_free=%lu words",
                (unsigned long)(info.version >> 16U), (unsigned long)((info.version >> 8U) & 0xFFU),
                (unsigned long)(info.version & 0xFFU), (unsigned long)s_size,
                (unsigned long)uxTaskGetStackHighWaterMark(NULL));
