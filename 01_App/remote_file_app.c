@@ -80,11 +80,6 @@ typedef struct REMOTE_FILE_SESSION_T {
     uint32_t              mp3_readback_crc;
     uint32_t              mp3_readback_bytes;
     uint32_t              mp3_io_started_ms;
-    uint32_t              mp3_started_ms;
-    uint32_t              mp3_link_ms;
-    uint32_t              mp3_write_ms;
-    uint32_t              mp3_verify_started_ms;
-    uint32_t              mp3_verify_ms;
     uint32_t              mp3_id;
     uint32_t              mp3_expected_crc;
     audio_catalog_title_t mp3_title;
@@ -352,7 +347,6 @@ static void remote_file_start(uint8_t local_busy, uint8_t storage_ready) {
     s_session.mp3_readback_crc  = UINT32_MAX;
     s_session.mp3_io_started_ms = plat_tick_get_ms();
     if (PROTO_FILE_TYPE_MP3_IMPORT == type) {
-        s_session.mp3_started_ms   = s_session.mp3_io_started_ms;
         s_session.mp3_id           = proto_file_get_u32(&s_message.payload[5U]);
         s_session.mp3_expected_crc = proto_file_get_u32(&s_message.payload[9U]);
         s_session.mp3_title        = title;
@@ -385,7 +379,6 @@ static void remote_file_mp3_receive(void) {
     const uint16_t       size = remote_file_mp3_next_size();
     const platform_err_t ret  = remote_file_read(NULL, s_mp3_block, size);
     if (PLATFORM_ERR_OK == ret) {
-        s_session.mp3_link_ms += plat_tick_get_ms() - s_session.read_started_ms;
         s_session.mp3_crc = remote_file_mp3_crc32(s_session.mp3_crc, s_mp3_block, size);
         if (s_session.offset == s_session.size &&
             s_session.mp3_expected_crc != ~s_session.mp3_crc) {
@@ -397,8 +390,8 @@ static void remote_file_mp3_receive(void) {
         }
         s_session.mp3_block_size = size;
         remote_file_mp3_stage(REMOTE_FILE_MP3_WRITE);
-        if (0U != s_session.connection && s_session.offset < s_session.size) {
-            /* Overlap one Wi-Fi reply with storage; a busy TX queue falls back to RECEIVE. */
+        if (s_session.offset < s_session.size) {
+            /* Overlap one reply with storage; a busy TX queue falls back to RECEIVE. */
             remote_file_request_block(remote_file_mp3_next_size(), plat_tick_get_ms());
         }
     } else if (PLATFORM_ERR_BUSY != ret) {
@@ -506,20 +499,16 @@ static void remote_file_mp3_storage_poll(void) {
         case REMOTE_FILE_MP3_OPEN:
             ret = remote_file_mp3_open();
             break;
-        case REMOTE_FILE_MP3_WRITE: {
-            const uint32_t write_started_ms = plat_tick_get_ms();
+        case REMOTE_FILE_MP3_WRITE:
             ret = storage_filesystem_service_stream_write(s_mp3_block, s_session.mp3_block_size);
-            s_session.mp3_write_ms += plat_tick_get_ms() - write_started_ms;
             if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) {
                 if (s_session.offset == s_session.size) {
-                    s_session.mp3_verify_started_ms = plat_tick_get_ms();
                     remote_file_mp3_stage(REMOTE_FILE_MP3_REOPEN);
                 } else {
                     remote_file_mp3_stage(REMOTE_FILE_MP3_RECEIVE);
                 }
             }
             break;
-        }
         case REMOTE_FILE_MP3_REOPEN:
             ret = remote_file_mp3_reopen();
             break;
@@ -555,13 +544,9 @@ static void remote_file_mp3_storage_poll(void) {
                                    : PROTO_FILE_STORAGE_ERROR);
     } else if (REMOTE_FILE_MP3_PUBLISH == stage) {
         s_session.mp3_temp_used = 0U;
-        plat_log_i("REMOTE_FILE MP3 imported: id=%lu bytes=%lu crc32=%08lX "
-                   "elapsed_ms=%lu link_ms=%lu write_ms=%lu verify_ms=%lu",
+        plat_log_i("REMOTE_FILE MP3 imported: id=%lu bytes=%lu crc32=%08lX",
                    (unsigned long)s_session.mp3_id, (unsigned long)s_session.size,
-                   (unsigned long)~s_session.mp3_readback_crc,
-                   (unsigned long)(plat_tick_get_ms() - s_session.mp3_started_ms),
-                   (unsigned long)s_session.mp3_link_ms, (unsigned long)s_session.mp3_write_ms,
-                   (unsigned long)s_session.mp3_verify_ms);
+                   (unsigned long)~s_session.mp3_readback_crc);
         remote_file_finish(PROTO_FILE_OK);
     } else if (REMOTE_FILE_MP3_VERIFY == stage) {
         if (received != expected ||
@@ -571,7 +556,6 @@ static void remote_file_mp3_storage_poll(void) {
                        (unsigned long)expected);
             remote_file_mp3_finish(PROTO_FILE_STORAGE_ERROR);
         } else if (0U == expected) {
-            s_session.mp3_verify_ms = plat_tick_get_ms() - s_session.mp3_verify_started_ms;
             remote_file_mp3_stage(REMOTE_FILE_MP3_PUBLISH);
         } else {
             s_session.mp3_readback_crc = remote_file_mp3_crc32(s_session.mp3_readback_crc,
@@ -725,7 +709,7 @@ void remote_file_app_poll(uint8_t local_busy, uint8_t storage_ready) {
     s_message.command     = 0U;
     /* Leave the reply queued until the current block no longer owns s_mp3_block. */
     const uint8_t keep_prefetched_data = (REMOTE_FILE_MP3_WRITE == s_session.stage &&
-                                          0U != s_session.connection && 0U != s_session.attempts);
+                                          0U != s_session.attempts);
     if (0U == keep_prefetched_data && pdTRUE == xQueueReceive(p_rx_queue, &s_message, 0U) &&
         PROTO_FILE_START == s_message.command) {
         remote_file_start(local_busy, storage_ready);

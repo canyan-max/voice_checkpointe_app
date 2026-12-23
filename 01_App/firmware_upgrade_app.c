@@ -54,9 +54,6 @@ typedef struct FIRMWARE_UPGRADE_SESSION_T {
     uint32_t                      offset;
     uint32_t                      flash_crc;
     uint32_t                      lock_wait_started_ms;
-    uint32_t                      erase_max_ms;
-    uint32_t                      write_max_ms;
-    uint32_t                      read_max_ms;
     uint8_t                       lock_waiting;
     struct tc_sha256_state_struct sha256;
     uint8_t                       expected_digest[TC_SHA256_DIGEST_SIZE];
@@ -157,29 +154,23 @@ static firmware_upgrade_progress_t firmware_upgrade_process_flash(uint32_t size)
         s_lock.pf_unlock();
         return FIRMWARE_UPGRADE_PROGRESS_ERASE_DEFERRED;
     }
-    const uint32_t started_ms = plat_tick_get_ms();
-    uint32_t      *p_max_ms   = NULL;
-    platform_err_t ret        = PLATFORM_ERR_PARAM;
+    platform_err_t ret = PLATFORM_ERR_PARAM;
     switch (s_session.stage) {
         case FIRMWARE_UPGRADE_ERASE_METADATA:
-            p_max_ms = &s_session.erase_max_ms;
-            ret      = firmware_staging_erase_metadata(FIRMWARE_UPGRADE_FLASH_TIMEOUT_MS,
-                                                       s_session.io.pf_erase_wait_ms);
+            ret = firmware_staging_erase_metadata(FIRMWARE_UPGRADE_FLASH_TIMEOUT_MS,
+                                                  s_session.io.pf_erase_wait_ms);
             break;
         case FIRMWARE_UPGRADE_ERASE_IMAGE:
-            p_max_ms = &s_session.erase_max_ms;
-            ret      = firmware_staging_erase(s_session.offset, FIRMWARE_UPGRADE_FLASH_TIMEOUT_MS,
-                                              s_session.io.pf_erase_wait_ms);
+            ret = firmware_staging_erase(s_session.offset, FIRMWARE_UPGRADE_FLASH_TIMEOUT_MS,
+                                         s_session.io.pf_erase_wait_ms);
             break;
         case FIRMWARE_UPGRADE_WRITE_IMAGE:
-            p_max_ms = &s_session.write_max_ms;
-            ret      = firmware_staging_write(s_session.offset, s_block, size,
-                                              FIRMWARE_UPGRADE_FLASH_TIMEOUT_MS);
+            ret = firmware_staging_write(s_session.offset, s_block, size,
+                                         FIRMWARE_UPGRADE_FLASH_TIMEOUT_MS);
             break;
         case FIRMWARE_UPGRADE_VERIFY_IMAGE:
-            p_max_ms = &s_session.read_max_ms;
-            ret      = firmware_staging_read(s_session.offset, s_block, size,
-                                             FIRMWARE_UPGRADE_FLASH_TIMEOUT_MS);
+            ret = firmware_staging_read(s_session.offset, s_block, size,
+                                        FIRMWARE_UPGRADE_FLASH_TIMEOUT_MS);
             break;
         case FIRMWARE_UPGRADE_PUBLISH:
             ret = firmware_staging_publish(s_session.image_size, s_session.flash_crc ^ UINT32_MAX,
@@ -188,11 +179,7 @@ static firmware_upgrade_progress_t firmware_upgrade_process_flash(uint32_t size)
         default:
             break;
     }
-    const uint32_t elapsed_ms = plat_tick_get_ms() - started_ms;
     s_lock.pf_unlock();
-    if (NULL != p_max_ms && elapsed_ms > *p_max_ms) {
-        *p_max_ms = elapsed_ms;
-    }
     if (PLATFORM_ERR_OK != ret) {
         return firmware_upgrade_fail("QSPI", ret);
     }
@@ -220,12 +207,6 @@ static firmware_upgrade_progress_t firmware_upgrade_process_flash(uint32_t size)
         case FIRMWARE_UPGRADE_VERIFY_IMAGE:
             return firmware_upgrade_verify_readback(size);
         case FIRMWARE_UPGRADE_PUBLISH:
-            if (NULL != s_session.io.pf_erase_allowed) {
-                plat_log_i("Firmware upgrade QSPI max: erase=%lu ms write=%lu ms read=%lu ms",
-                           (unsigned long)s_session.erase_max_ms,
-                           (unsigned long)s_session.write_max_ms,
-                           (unsigned long)s_session.read_max_ms);
-            }
             return firmware_upgrade_complete(FIRMWARE_UPGRADE_PROGRESS_DONE);
         default:
             break;
@@ -296,9 +277,6 @@ platform_err_t firmware_upgrade_app_start(uint32_t                         packa
     s_session.offset       = 0U;
     s_session.flash_crc    = UINT32_MAX;
     s_session.lock_waiting = 0U;
-    s_session.erase_max_ms = 0U;
-    s_session.write_max_ms = 0U;
-    s_session.read_max_ms  = 0U;
     memcpy(s_session.expected_digest, &header[FIRMWARE_UPGRADE_DIGEST_OFFSET],
            sizeof(s_session.expected_digest));
     s_session.stage = FIRMWARE_UPGRADE_ERASE_METADATA;
