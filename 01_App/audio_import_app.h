@@ -17,6 +17,7 @@
 #include "plat_error.h"
 #include "qspi_access_port.h"
 #include "audio_catalog_service.h"
+#include "storage_filesystem_service.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -64,6 +65,15 @@ platform_err_t audio_import_app_catalog_page(uint8_t               offset,
 platform_err_t audio_import_app_catalog_check(uint32_t id);
 /* Copy the sorted track IDs for playback. A failed snapshot has zero tracks. */
 platform_err_t audio_import_app_catalog_snapshot(audio_catalog_t *p_snapshot);
+
+/* Media worker only. In a full catalog an existing ID may still be replaced. */
+storage_filesystem_service_ret_t audio_import_app_catalog_accept(uint32_t id);
+/* Media worker with the QSPI lock held. Input is a closed, verified staging file. */
+storage_filesystem_service_ret_t audio_import_app_publish_staged(
+    const char *p_temp_path, uint32_t id, const audio_catalog_title_t *p_title);
+/* Media worker with the QSPI lock held. Zero deletes the library and its temporary files.
+ * For delete all, a successful step with *p_more set must be followed by another step. */
+storage_filesystem_service_ret_t audio_import_app_delete_stored_step(uint32_t id, uint8_t *p_more);
 
 /* Called by the media worker. NULL media selects TF. Media and lock are copied;
  * the media name must remain valid for the batch. */

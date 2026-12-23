@@ -81,6 +81,7 @@ typedef enum AUDIO_APP_MEDIA_OWNER_T {
     AUDIO_APP_MEDIA_NONE = 0U,
     AUDIO_APP_MEDIA_LOCAL,
     AUDIO_APP_MEDIA_REMOTE,
+    AUDIO_APP_MEDIA_QSPI_EDIT,
 } audio_app_media_owner_t;
 
 typedef struct AUDIO_APP_PLAYER_COMMAND_T
@@ -420,6 +421,13 @@ static uint8_t audio_app_comm_request_take(uint32_t                    revision,
     return take;
 }
 
+static uint8_t audio_app_qspi_edit_active(void) {
+    taskENTER_CRITICAL();
+    const uint8_t active = (AUDIO_APP_MEDIA_QSPI_EDIT == s_media_owner);
+    taskEXIT_CRITICAL();
+    return active;
+}
+
 static platform_err_t audio_app_comm_request_submit(const audio_app_player_command_t     *p_command,
                                                     const audio_playback_voice_request_t *p_voice) {
     if (NULL == p_comm_request_mutex || NULL == audio_app_player_task_handle) {
@@ -427,7 +435,8 @@ static platform_err_t audio_app_comm_request_submit(const audio_app_player_comma
     }
     (void)xSemaphoreTake(p_comm_request_mutex, portMAX_DELAY);
     taskENTER_CRITICAL();
-    const uint8_t allowed = (AUDIO_APP_MEDIA_LOCAL != s_media_owner);
+    const uint8_t allowed = (AUDIO_APP_MEDIA_LOCAL != s_media_owner) &&
+                            (AUDIO_APP_MEDIA_QSPI_EDIT != s_media_owner || NULL != p_voice);
     taskEXIT_CRITICAL();
     if (0U == allowed) {
         (void)xSemaphoreGive(p_comm_request_mutex);
@@ -950,11 +959,17 @@ static void audio_app_mp3_request_handle(
         decode_command.sd_generation = p_command->sd_generation;
         decode_command.track_id      = p_command->track_id;
         taskENTER_CRITICAL();
-        audio_app_decoder_cancelled = 0U;
-        audio_app_decoder_inflight  = 1U;
-        s_qspi_decoder_inflight     = (0U != decode_command.track_id);
-        s_ready_pcm_refilled        = 0U;
+        if (AUDIO_APP_MEDIA_QSPI_EDIT == s_media_owner && 0U != decode_command.track_id) {
+            ret = PLATFORM_ERR_BUSY;
+        } else {
+            audio_app_decoder_cancelled = 0U;
+            audio_app_decoder_inflight  = 1U;
+            s_qspi_decoder_inflight     = (0U != decode_command.track_id);
+            s_ready_pcm_refilled        = 0U;
+        }
         taskEXIT_CRITICAL();
+    }
+    if (PLATFORM_ERR_OK == ret) {
         if (pdPASS != xQueueSend(audio_app_decode_command_queue, &decode_command, 0U)) {
             ret = PLATFORM_ERR_BUSY;
             taskENTER_CRITICAL();
@@ -1243,6 +1258,12 @@ static void audio_app_sequence_play_track(audio_app_player_runtime_t *p_runtime)
 
 static void audio_app_play_start(const audio_app_player_command_t *p_command,
                                  audio_app_player_runtime_t       *p_runtime) {
+    if ((0U != p_command->track_id ||
+         AUDIO_APP_PLAYER_COMMAND_PLAY_STORED_SEQUENCE == p_command->type) &&
+        0U != audio_app_qspi_edit_active()) {
+        audio_app_play_reject(p_command, PLATFORM_ERR_BUSY);
+        return;
+    }
     if (0U != audio_player_service_voice_handoff_required(&audio_app_player_service)) {
         /* Analog TTS and MP3 share the amplifier. Verify TTS is idle before
          * allowing the next request to unmute, even if it plays MP3. */
@@ -1376,6 +1397,8 @@ static void audio_app_comm_request_process(audio_app_player_runtime_t *p_runtime
                                            AUDIO_PLAYBACK_ORIGIN_LOCAL == s_active_origin &&
                                            0U == p_runtime->active_voice_only);
     if (0U != p_runtime->emergency_active || 0U != audio_app_local_media_active() ||
+        (AUDIO_APP_PLAYER_COMMAND_PLAY_VOICE_SYNTHESIS != type &&
+         0U != audio_app_qspi_edit_active()) ||
         AUDIO_PLAYER_SERVICE_STATE_EMERGENCY == state ||
         AUDIO_PLAYER_SERVICE_STATE_ERROR == state || 0U != local_protected) {
         audio_app_comm_request_reject(revision, "arbitration", PLATFORM_ERR_BUSY);
@@ -2263,7 +2286,7 @@ platform_err_t audio_playback_app_stop(void) {
 
 uint8_t audio_playback_app_media_begin(void) {
     taskENTER_CRITICAL();
-    if (AUDIO_APP_MEDIA_REMOTE == s_media_owner) {
+    if (AUDIO_APP_MEDIA_REMOTE == s_media_owner || AUDIO_APP_MEDIA_QSPI_EDIT == s_media_owner) {
         taskEXIT_CRITICAL();
         return 0U;
     }
@@ -2304,6 +2327,17 @@ uint8_t audio_playback_app_remote_media_try_begin(void) {
     return ready;
 }
 
+uint8_t audio_playback_app_qspi_edit_try_begin(void) {
+    taskENTER_CRITICAL();
+    const uint8_t ready = (AUDIO_APP_MEDIA_NONE == s_media_owner && 0U == s_qspi_decoder_inflight &&
+                           0U == s_playback_status.track_id);
+    if (0U != ready) {
+        s_media_owner = AUDIO_APP_MEDIA_QSPI_EDIT;
+    }
+    taskEXIT_CRITICAL();
+    return ready;
+}
+
 uint8_t audio_playback_app_qspi_erase_allowed(void) {
     uint8_t allowed = 0U;
     taskENTER_CRITICAL();
@@ -2321,7 +2355,7 @@ uint8_t audio_playback_app_qspi_erase_allowed(void) {
 
 void audio_playback_app_remote_media_end(void) {
     taskENTER_CRITICAL();
-    if (AUDIO_APP_MEDIA_REMOTE == s_media_owner) {
+    if (AUDIO_APP_MEDIA_REMOTE == s_media_owner || AUDIO_APP_MEDIA_QSPI_EDIT == s_media_owner) {
         s_media_owner = AUDIO_APP_MEDIA_NONE;
     }
     taskEXIT_CRITICAL();

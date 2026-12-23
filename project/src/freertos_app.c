@@ -125,7 +125,7 @@ static void startup_modem_start(void) {
     const remote_modem_app_io_t modem_io = {
         .pf_modbus_read = comm_app_energy_read,
         .pf_file_receive = remote_file_app_receive,
-        .pf_file_active = remote_file_app_is_active,
+        .pf_file_active = remote_file_app_modem_is_active,
         .pf_checkpoint = checkpoint_runtime_request,
         .pf_checkpoint_id = checkpoint_runtime_device_id
     };
@@ -147,7 +147,10 @@ static void startup_media_start(const qspi_access_t *p_access) {
         },
         .pf_post_events = board_poll_app_post_media_events,
 #if START_MODEM_ENABLED
-        .pf_remote_send = remote_modem_app_send_notify
+        .pf_remote_send = remote_modem_app_send_notify,
+#endif
+#if START_WIFI_ENABLED
+        .pf_wifi_file_send = wifi_app_file_send,
 #endif
     };
     if (0U == board_media_app_start(&media_io, p_access, checkpoint_persist_app_import)) {
@@ -299,6 +302,7 @@ void start_or_test_f(void *pvParameters)
   const platform_err_t i2c_ret = i2c_access_port_init();
   if (PLATFORM_ERR_OK != i2c_ret)
   {
+    plat_log_e("Shared I2C lock init failed: ret=%d", (int)i2c_ret);
     plat_log_e("Shared I2C lock init failed: ret=%d", (int)i2c_ret);
   }
 #if START_EEPROM_SLOT_BENCH

@@ -13,6 +13,7 @@
 /* define ---------------------------------------------------------------------------------------*/
 #define ENERGY_PV_UNIT   (0x01U)
 #define ENERGY_BMS_UNIT  (0x08U)
+#define ENERGY_BMS_EXPOSED_REGISTER_COUNT (0x0034U) /* Preserve the upstream register range. */
 #define ENERGY_PV_FIRST  (0x0002U)
 
 /* Offset zero is reserved for unmapped registers. */
@@ -36,7 +37,7 @@ static const uint16_t s_pv_offsets[ENERGY_PV_REGISTER_COUNT] = {
     [0x0009U - ENERGY_PV_FIRST] = PV_FIELD(soc_centi_pct),
 };
 
-static const uint16_t s_bms_offsets[ENERGY_BMS_REGISTER_COUNT] = {
+static const uint16_t s_bms_offsets[ENERGY_BMS_EXPOSED_REGISTER_COUNT] = {
     [0x0000U] = BMS_FIELD(rated_capacity_deci_ah),
     [0x0001U] = BMS_FIELD(hardware_version),
     [0x0002U] = BMS_FIELD(software_version),
@@ -79,11 +80,11 @@ static const uint16_t s_bms_offsets[ENERGY_BMS_REGISTER_COUNT] = {
     [0x0027U] = BMS_FIELD(serial_number_words[1U]),
     [0x0028U] = BMS_FIELD(serial_number_words[2U]),
     [0x0029U] = BMS_FIELD(serial_number_words[3U]),
-    /* 0x002A through 0x002F are unlisted and return zero. */
-    [0x0030U] = BMS_FIELD(serial_number_words[4U]),
-    [0x0031U] = BMS_FIELD(serial_number_words[5U]),
-    [0x0032U] = BMS_FIELD(serial_number_words[6U]),
-    [0x0033U] = BMS_FIELD(serial_number_words[7U]),
+    [0x002AU] = BMS_FIELD(serial_number_words[4U]),
+    [0x002BU] = BMS_FIELD(serial_number_words[5U]),
+    [0x002CU] = BMS_FIELD(serial_number_words[6U]),
+    [0x002DU] = BMS_FIELD(serial_number_words[7U]),
+    /* 0x002E through 0x0033 are not polled and return zero. */
 };
 
 /* private functions ----------------------------------------------------------------------------*/
@@ -132,7 +133,8 @@ uint8_t energy_register_service_poll_request(energy_poll_target_t    target,
                                                   ENERGY_PV_UNIT};
             return 1U;
         case ENERGY_POLL_BMS:
-            *p_request = (proto_modbus_request_t){0U, ENERGY_BMS_REGISTER_COUNT, ENERGY_BMS_UNIT};
+            *p_request = (proto_modbus_request_t){0U, ENERGY_BMS_POLL_REGISTER_COUNT,
+                                                  ENERGY_BMS_UNIT};
             return 1U;
         default:
             return 0U;
@@ -152,7 +154,7 @@ uint8_t energy_register_service_pv_decode(const uint16_t     *p_values,
 uint8_t energy_register_service_bms_decode(const uint16_t      *p_values,
                                            size_t               count,
                                            energy_bms_sample_t *p_sample) {
-    if (NULL == p_values || ENERGY_BMS_REGISTER_COUNT != count || NULL == p_sample) {
+    if (NULL == p_values || ENERGY_BMS_POLL_REGISTER_COUNT != count || NULL == p_sample) {
         return 0U;
     }
     decode_sample(p_values, s_bms_offsets, count, p_sample);

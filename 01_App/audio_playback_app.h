@@ -96,8 +96,11 @@ platform_err_t audio_playback_app_stop(void);
 uint8_t audio_playback_app_media_begin(void);
 uint8_t audio_playback_app_media_ready(void);
 void    audio_playback_app_media_end(void);
-/* Reserve against local media selection; background transfers allow normal playback. */
+/* Reserve against local media selection; OTA allows normal playback. */
 uint8_t audio_playback_app_remote_media_try_begin(void);
+/* Also reserve the stored audio stream; never interrupt an existing QSPI track. */
+uint8_t audio_playback_app_qspi_edit_try_begin(void);
+/* Release either remote reservation. */
 void    audio_playback_app_remote_media_end(void);
 /* With the QSPI lock held, consume at most one sector grant from fresh buffered PCM. */
 uint8_t        audio_playback_app_qspi_erase_allowed(void);

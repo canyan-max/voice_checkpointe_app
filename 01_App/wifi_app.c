@@ -8,6 +8,7 @@
  */
 
 /* includes -------------------------------------------------------------------------------------*/
+#include <string.h>
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "task.h"
@@ -26,14 +27,17 @@
 #define WIFI_APP_READY_TIMEOUT_MS (5000U)
 #define WIFI_APP_REPLY_TIMEOUT_MS (2000U)
 #define WIFI_APP_CONFIG_TIMEOUT_MS (7000U) /* One budget for the write reply and ESP restart. */
-#define WIFI_APP_FRAME_TIMEOUT_MS (60U) /* 247 UART bytes take about 22 ms at 115200 8N1. */
+#define WIFI_APP_FRAME_TIMEOUT_MS (60U) /* Idle timeout for a partial UART frame. */
 #define WIFI_APP_BUSINESS_TIMEOUT_MS (2000U) /* Bound a stalled inner frame across TCP segments. */
 #define WIFI_APP_LOG_QUEUE_DEPTH  (8U)
 #define WIFI_APP_LOG_INTERVAL_MS (50U) /* Keep at most one log in flight between RX passes. */
+#define WIFI_APP_FILE_REPLY_BYTES (PROTO_FILE_OVERHEAD + 6U)
 #define WIFI_APP_CHECKPOINT_BYTES (PROTO_CHECKPOINT_VOICE_TEXT_MAX_BYTES > \
                                    PROTO_CHECKPOINT_DISPLAY_TEXT_MAX_BYTES ? \
                                    PROTO_CHECKPOINT_VOICE_TEXT_MAX_BYTES : \
                                    PROTO_CHECKPOINT_DISPLAY_TEXT_MAX_BYTES)
+#define WIFI_APP_BUSINESS_BYTES (WIFI_APP_CHECKPOINT_BYTES > PROTO_FILE_MAX_FRAME ? \
+                                 WIFI_APP_CHECKPOINT_BYTES : PROTO_FILE_MAX_FRAME)
 
 /* typedef --------------------------------------------------------------------------------------*/
 typedef enum WIFI_APP_STATE_T {
@@ -72,6 +76,13 @@ typedef struct WIFI_APP_CONFIG_REQUEST_T {
     bool              factory_reset;
 } wifi_app_config_request_t;
 
+typedef struct WIFI_APP_FILE_REPLY_T {
+    remote_file_tx_done_t pf_done;
+    uint32_t              connection;
+    uint16_t              size;
+    uint8_t               data[WIFI_APP_FILE_REPLY_BYTES];
+} wifi_app_file_reply_t;
+
 /* variables ------------------------------------------------------------------------------------*/
 /* The Wi-Fi task owns the snapshot except for locked logger drop counters. */
 volatile wifi_app_debug_t      g_wifi_app_debug;
@@ -79,13 +90,16 @@ static wifi_link_service_t     s_link;
 static comm_protocol_service_t s_protocol;
 /* Aligned storage shared by all business parsers and synchronous Modbus replies. */
 static uint16_t
-    s_protocol_storage[(WIFI_APP_CHECKPOINT_BYTES + sizeof(uint16_t) - 1U) / sizeof(uint16_t)];
+    s_protocol_storage[(WIFI_APP_BUSINESS_BYTES + sizeof(uint16_t) - 1U) / sizeof(uint16_t)];
 static TickType_t   s_last_business_ticks;
 static StaticTask_t s_task_tcb;
 /* RX and shared protocol actions run on this stack; verify high water on the board. */
-static StackType_t  s_task_stack[WIFI_APP_STACK_WORDS];
-static TaskHandle_t p_rx_task;
-static bool         s_task_created;
+static StackType_t   s_task_stack[WIFI_APP_STACK_WORDS];
+static TaskHandle_t  p_rx_task;
+static bool          s_task_created;
+static StaticQueue_t s_file_queue;
+static uint8_t       s_file_queue_storage[sizeof(wifi_app_file_reply_t)];
+static QueueHandle_t p_file_queue;
 /* One request at a time. The COMM task posts it; only the Wi-Fi task touches UART5. */
 static wifi_app_config_request_t s_config_request;
 static bool                      s_config_accepting;
@@ -96,6 +110,8 @@ static TickType_t                s_config_start_ticks;
 
 _Static_assert(WIFI_LINK_SSID_MAX == PROTO_CONFIG_SSID_MAX, "CFG SSID limit mismatch");
 _Static_assert(WIFI_LINK_PASSWORD_MAX == PROTO_CONFIG_PASSWORD_MAX, "CFG password limit mismatch");
+_Static_assert(PROTO_FILE_MAX_FRAME <= PROTO_WIFI_LINK_PAYLOAD_MAX,
+               "A complete file frame must fit in one Wi-Fi frame");
 
 #ifdef USE_DEBUG_LOG
 /* Wi-Fi is the sole consumer. No second logger task or transport queue is required. */
@@ -117,6 +133,24 @@ static void wifi_app_rx_isr(void) {
 
 static void wifi_app_business_reset(void) {
     comm_protocol_service_reset(&s_protocol);
+}
+
+static void wifi_app_file_receive(const proto_file_frame_t *p_frame) {
+    remote_file_app_wifi_receive(s_link.business_connection, p_frame);
+}
+
+static bool wifi_app_file_poll(void) {
+    wifi_app_file_reply_t reply = {0};
+    if (pdPASS != xQueueReceive(p_file_queue, &reply, 0U)) {
+        return false;
+    }
+    const platform_err_t ret = (s_link.connected && reply.connection == s_link.business_connection)
+                                   ? wifi_link_service_send(&s_link, reply.data, reply.size)
+                                   : PLATFORM_ERR_HW;
+    if (NULL != reply.pf_done) {
+        reply.pf_done(ret);
+    }
+    return true;
 }
 
 static platform_err_t wifi_app_config_submit(const wifi_app_config_request_t *p_request) {
@@ -355,6 +389,7 @@ static platform_err_t wifi_app_protocol_init(void) {
     comm_protocol_actions_t actions = {
         .pf_checkpoint    = checkpoint_runtime_request,
         .pf_checkpoint_id = checkpoint_runtime_device_id,
+        .pf_file_receive  = wifi_app_file_receive,
         .recovery         = PROTO_RX_RECOVER_IN_STREAM,
     };
     comm_app_bind_board_actions(&actions);
@@ -436,6 +471,9 @@ static void wifi_app_task(void *p_arg) {
             }
         }
         wifi_app_config_poll(now, &wait_ticks, state);
+        if (wifi_app_file_poll()) {
+            continue;
+        }
 #ifdef USE_DEBUG_LOG
         if (wifi_app_log_poll(now, &wait_ticks)) {
             continue;
@@ -449,6 +487,11 @@ static void wifi_app_task(void *p_arg) {
 platform_err_t wifi_app_start(void) {
     if (s_task_created) {
         return PLATFORM_ERR_BUSY;
+    }
+    p_file_queue = xQueueCreateStatic(1U, sizeof(wifi_app_file_reply_t), s_file_queue_storage,
+                                      &s_file_queue);
+    if (NULL == p_file_queue) {
+        return PLATFORM_ERR_HW;
     }
     taskENTER_CRITICAL();
     s_config_read_result = PLATFORM_ERR_BUSY;
@@ -464,6 +507,25 @@ platform_err_t wifi_app_start(void) {
     }
 
     s_task_created = true;
+    return PLATFORM_ERR_OK;
+}
+
+platform_err_t wifi_app_file_send(uint32_t              connection,
+                                  const uint8_t        *p_data,
+                                  uint16_t              size,
+                                  remote_file_tx_done_t pf_done) {
+    if (0U == connection || NULL == p_data || 0U == size || WIFI_APP_FILE_REPLY_BYTES < size) {
+        return PLATFORM_ERR_PARAM;
+    }
+    if (NULL == p_rx_task || NULL == p_file_queue) {
+        return PLATFORM_ERR_HW;
+    }
+    wifi_app_file_reply_t reply = {.pf_done = pf_done, .connection = connection, .size = size};
+    memcpy(reply.data, p_data, size);
+    if (pdPASS != xQueueSend(p_file_queue, &reply, 0U)) {
+        return PLATFORM_ERR_BUSY;
+    }
+    xTaskNotifyGive(p_rx_task);
     return PLATFORM_ERR_OK;
 }
 

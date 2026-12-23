@@ -59,9 +59,10 @@ static void complete(e27_d_device_t *d, e27_d_ret_t result)
     e.command       = d->command;
     e.result        = result;
     d->pending      = 0U;
-    /* A rejected endpoint query still has a terminal AT reply; the caller can exit AT. */
+    /* These optional queries can be rejected without losing AT synchronization. */
     if (E27_D_RET_OK != result && E27_D_RET_SIM_NOT_READY != result &&
-        !(E27_D_CMD_SERVER_QUERY == d->command && E27_D_RET_REJECTED == result)) {
+        !(E27_D_RET_REJECTED == result &&
+          (E27_D_CMD_SERVER_QUERY == d->command || E27_D_CMD_CSQ == d->command))) {
         d->mode = E27_D_MODE_UNKNOWN;
     }
     emit(d, &e);

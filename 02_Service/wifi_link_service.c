@@ -120,6 +120,9 @@ static void wifi_link_check_line(wifi_link_service_t *p_link) {
     } else if (wifi_link_matches(p_link, s_connected, sizeof(s_connected) - 1U, true)) {
         wifi_link_reset_business(p_link);
         p_link->connected = p_link->ready;
+        if (p_link->connected && 0U == ++p_link->business_connection) {
+            p_link->business_connection = 1U;
+        }
     } else if (wifi_link_matches(p_link, s_disconnected, sizeof(s_disconnected) - 1U, true)) {
         wifi_link_reset_business(p_link);
         p_link->connected = false;

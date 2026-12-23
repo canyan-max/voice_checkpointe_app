@@ -40,8 +40,8 @@ static const bsp_remote_modem_operation_t remote_modem_runtime_commands[] =
     {BSP_REMOTE_MODEM_CONFIG_ENTER,        BSP_REMOTE_MODEM_SIM_QUERY,
      BSP_REMOTE_MODEM_DEVICE_ID_QUERY,     BSP_REMOTE_MODEM_SIM_ID_QUERY,
      BSP_REMOTE_MODEM_SUBSCRIBER_ID_QUERY, BSP_REMOTE_MODEM_REGISTRATION_QUERY,
-     BSP_REMOTE_MODEM_CONNECTION_QUERY, BSP_REMOTE_MODEM_SERVER_QUERY,
-     BSP_REMOTE_MODEM_CONFIG_EXIT};
+     BSP_REMOTE_MODEM_CONNECTION_QUERY,    BSP_REMOTE_MODEM_SERVER_QUERY,
+     BSP_REMOTE_MODEM_SIGNAL_QUERY,        BSP_REMOTE_MODEM_CONFIG_EXIT};
 #define REMOTE_CONFIG_COUNT (sizeof(remote_modem_commands) / sizeof(remote_modem_commands[0]))
 #define REMOTE_CONFIG_FIRST_WRITE_STEP (1U) /* Step zero enters AT mode. */
 #define REMOTE_READ_COUNT (sizeof(remote_modem_runtime_commands) / sizeof(remote_modem_runtime_commands[0]))
@@ -229,6 +229,10 @@ static platform_err_t remote_step_send(remote_modem_service_t *s,
             return PLATFORM_ERR_PARAM;
         }
         request.operation = remote_modem_runtime_commands[s->status.step];
+        if (BSP_REMOTE_MODEM_SIGNAL_QUERY == request.operation && 0U != s->skip_signal_query) {
+            s->status.step    = REMOTE_READ_EXIT_STEP;
+            request.operation = BSP_REMOTE_MODEM_CONFIG_EXIT;
+        }
     }
     else if(REMOTE_MODEM_STAGE_RECOVER_ENTER == s->status.stage)
     {
@@ -350,6 +354,13 @@ static platform_err_t remote_query_commit(remote_modem_service_t          *s,
             }
             s->status.connected = r->connected;
             break;
+        case BSP_REMOTE_MODEM_SIGNAL_QUERY:
+            if (PLATFORM_ERR_OK == r->command_result && 0U != r->signal_present) {
+                identity->signal_rssi = r->signal_rssi;
+                identity->signal_ber  = r->signal_ber;
+                identity->valid_mask |= REMOTE_MODEM_IDENTITY_SIGNAL;
+            }
+            break;
         default:
             break;
     }
@@ -359,14 +370,15 @@ static void remote_boot_wait(remote_modem_service_t *s,
                              uint32_t                now_ms,
                              uint8_t                 confirmed_ready)
 {
-    s->status.mode      = REMOTE_MODEM_MODE_CONFIGURATION;
-    s->status.stage     = REMOTE_MODEM_STAGE_BOOT_WAIT;
-    s->boot_ready       = confirmed_ready;
-    s->stage_start_ms   = now_ms;
-    s->status.step      = 0U;
-    s->status.connected = 0U;
-    s->pending          = 0U;
-    s->read_config.port = 0U;
+    s->status.mode       = REMOTE_MODEM_MODE_CONFIGURATION;
+    s->status.stage      = REMOTE_MODEM_STAGE_BOOT_WAIT;
+    s->boot_ready        = confirmed_ready;
+    s->stage_start_ms    = now_ms;
+    s->status.step       = 0U;
+    s->status.connected  = 0U;
+    s->pending           = 0U;
+    s->skip_signal_query = 0U;
+    s->read_config.port  = 0U;
     memset(&s->status.identity, 0, sizeof(s->status.identity));
     (void)bsp_remote_modem_session_reset();
 }
@@ -379,11 +391,19 @@ static platform_err_t remote_completion(remote_modem_service_t          *s,
     if (REMOTE_MODEM_STAGE_STARTUP_READ == s->status.stage && s->status.step < REMOTE_READ_COUNT) {
         const bsp_remote_modem_operation_t
                       operation   = remote_modem_runtime_commands[s->status.step];
-        /* A terminal ERROR leaves the AT session synchronized. Missing endpoint data
-         * affects maintenance readback only; exit AT mode as usual. */
-        if (BSP_REMOTE_MODEM_SERVER_QUERY == operation &&
+        /* These optional readbacks can be skipped after a terminal ERROR. */
+        if ((BSP_REMOTE_MODEM_SERVER_QUERY == operation ||
+             BSP_REMOTE_MODEM_SIGNAL_QUERY == operation) &&
             0U != (r->events & BSP_REMOTE_MODEM_EVENT_COMMAND_REJECTED)) {
             result = PLATFORM_ERR_OK;
+        }
+        if (BSP_REMOTE_MODEM_SIGNAL_QUERY == operation && PLATFORM_ERR_TIMEOUT == result) {
+            /* Drain any late CSQ reply before sending another AT command.
+             * Retry startup reads without CSQ and preserve any running CFG request. */
+            s->skip_signal_query = 1U;
+            s->flow_start_ms     = now_ms;
+            remote_quiet_start(s, REMOTE_QUIET_RECOVER, now_ms);
+            return PLATFORM_ERR_OK;
         }
         const uint8_t sim_missing = (BSP_REMOTE_MODEM_SIM_QUERY == operation &&
                                      (0U != (r->events & BSP_REMOTE_MODEM_EVENT_SIM_NOT_READY) ||
@@ -443,6 +463,7 @@ static platform_err_t remote_completion(remote_modem_service_t          *s,
                 s->status.mode        = REMOTE_MODEM_MODE_NORMAL;
                 s->status.stage       = REMOTE_MODEM_STAGE_NORMAL;
                 s->recovery_attempted = 0U;
+                s->skip_signal_query  = 0U;
                 if(REMOTE_MODEM_CONFIG_RUNNING == s->status.config_result)
                 {
                     s->status.config_result = REMOTE_MODEM_CONFIG_SUCCEEDED;

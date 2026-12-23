@@ -20,8 +20,8 @@
 extern "C" {
 #endif // end of __cplusplus
 /* define ---------------------------------------------------------------------------------------*/
-#define ENERGY_PV_REGISTER_COUNT  (8U)
-#define ENERGY_BMS_REGISTER_COUNT (52U)
+#define ENERGY_PV_REGISTER_COUNT       (8U)
+#define ENERGY_BMS_POLL_REGISTER_COUNT (0x002EU) /* 0x0000 through 0x002D */
 
 /* typedef --------------------------------------------------------------------------------------*/
 typedef enum ENERGY_POLL_TARGET_T {
@@ -83,7 +83,7 @@ typedef struct ENERGY_BMS_SAMPLE_T {
 void energy_register_service_pv_publish(const energy_pv_sample_t *p_sample);
 void energy_register_service_bms_publish(const energy_bms_sample_t *p_sample);
 
-/* Use the same ranges for downstream acquisition and upstream replies. */
+/* Build requests for the RS485 master port. */
 uint8_t energy_register_service_poll_request(energy_poll_target_t    target,
                                              proto_modbus_request_t *p_request);
 uint8_t energy_register_service_pv_decode(const uint16_t     *p_values,

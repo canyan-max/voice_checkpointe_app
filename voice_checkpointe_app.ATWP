@@ -175,7 +175,8 @@
             <ModeSub name="Mode" value="Asynchronous"/>
         </Mode>
         <Parameters>
-            <ParametersSub name="RealBaudRate" value="115200"/>
+            <ParametersSub name="BaudRate" value="1000000"/>
+            <ParametersSub name="RealBaudRate" value="1000000"/>
         </Parameters>
         <Interrupts>
             <InterruptsSub name="Interrupt_IDLE" value="TRUE"/>

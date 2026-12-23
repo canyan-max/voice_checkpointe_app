@@ -311,7 +311,7 @@ void wk_uart5_init(void)
   gpio_init(UART5_LOG_RX_PE11_GPIO_PORT, &gpio_init_struct);
 
   /* configure param */
-  usart_init(UART5, 115200, USART_DATA_8BITS, USART_STOP_1_BIT);
+  usart_init(UART5, 1000000, USART_DATA_8BITS, USART_STOP_1_BIT);
   usart_transmitter_enable(UART5, TRUE);
   usart_receiver_enable(UART5, TRUE);
   usart_parity_selection_config(UART5, USART_PARITY_NONE);
@@ -324,6 +324,7 @@ void wk_uart5_init(void)
   usart_interrupt_enable(UART5, USART_IDLE_INT, TRUE);
 
   /* add user code begin uart5_init 2 */
+
   /* Keep RX DMA and IDLE off until the driver has installed its real buffer. */
   usart_interrupt_enable(UART5, USART_IDLE_INT, FALSE);
   usart_dma_receiver_enable(UART5, FALSE);

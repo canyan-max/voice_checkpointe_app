@@ -65,6 +65,7 @@ typedef struct WIFI_LINK_SERVICE_T {
     wifi_link_config_status_t  config_status;
     uint32_t                   esp_error_count;
     uint32_t                   rx_loss_count;
+    uint32_t                   business_connection; /* Nonzero generation, owned by link task. */
     bool                       ready;
     bool                       connected;
     bool                       log_connected;

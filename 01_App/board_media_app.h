@@ -52,7 +52,8 @@ typedef struct BOARD_MEDIA_IO_T {
     board_media_upgrade_port_t usb_upgrade;
     audio_import_app_media_t   usb_import;
     void (*pf_post_events)(uint32_t events);
-    remote_file_send_t pf_remote_send;
+    remote_file_send_t      pf_remote_send;
+    remote_file_wifi_send_t pf_wifi_file_send;
 } board_media_io_t;
 
 /* variables ------------------------------------------------------------------------------------*/
@@ -67,6 +68,10 @@ uint8_t board_media_app_start(const board_media_io_t    *p_io,
 
 /* Both functions run only in the board poll task. Pass zero without new results. */
 void board_media_app_poll(uint32_t events, uint32_t now_ms);
+
+/* Queue deletion in the media worker. Zero selects all; PARAM means ID not found. */
+platform_err_t board_media_app_mp3_delete_request(uint32_t id);
+uint8_t        board_media_app_mp3_delete_active(void);
 
 /* Returns nonzero when the menu consumes the event. */
 uint8_t board_media_app_handle_key(uint8_t button_index, button_event_t event, uint32_t now_ms);

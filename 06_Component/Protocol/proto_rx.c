@@ -47,6 +47,7 @@ uint8_t proto_rx_init(proto_rx_parser_t *p_parser,
         (PROTO_RX_RECOVER_AT_GAP != options.recovery &&
          PROTO_RX_RECOVER_IN_STREAM != options.recovery) ||
         (options.mp3_enabled && capacity < PROTO_MP3_FRAME_MAX) ||
+        (options.file_enabled && capacity < PROTO_FILE_MAX_FRAME) ||
         0U == proto_checkpoint_init(&p_parser->checkpoint, checkpoint_id, p_storage, capacity)) {
         return 0U;
     }
@@ -61,6 +62,8 @@ uint8_t proto_rx_init(proto_rx_parser_t *p_parser,
     p_parser->modbus_size       = 0U;
     p_parser->discarding        = 0U;
     p_parser->options           = options;
+    p_parser->file_size         = 0U;
+    p_parser->file_total        = 0U;
     return 1U;
 }
 
@@ -79,6 +82,8 @@ void proto_rx_reset(proto_rx_parser_t *p_parser) {
         p_parser->mp3_size    = 0U;
         p_parser->mp3_total   = 0U;
         p_parser->modbus_size = 0U;
+        p_parser->file_size   = 0U;
+        p_parser->file_total  = 0U;
         p_parser->discarding  = 0U;
     }
 }
@@ -89,7 +94,7 @@ uint32_t proto_rx_partial_size(const proto_rx_parser_t *p_parser) {
     }
     return proto_checkpoint_partial_size(&p_parser->checkpoint) +
            proto_config_partial_size(&p_parser->config) + p_parser->modbus_size +
-           p_parser->mp3_size;
+           p_parser->mp3_size + p_parser->file_size;
 }
 
 uint8_t proto_rx_checkpoint_id_get(const proto_rx_parser_t *p_parser) {
@@ -110,6 +115,45 @@ proto_rx_feed(proto_rx_parser_t *p_parser, uint8_t byte, proto_rx_frame_t *p_fra
 
     if (0U != p_parser->discarding) {
         return PROTO_RX_MORE;
+    }
+    if (0U != p_parser->file_size ||
+        (p_parser->options.file_enabled && PROTO_FILE_MAGIC_0 == byte &&
+         0U == proto_rx_partial_size(p_parser))) {
+        uint8_t *p_wire = p_parser->checkpoint.p_payload;
+        if (1U == p_parser->file_size && PROTO_FILE_MAGIC_1 != byte) {
+            if (PROTO_FILE_MAGIC_0 == byte) {
+                return PROTO_RX_MORE; /* The newest A5 can start a file frame. */
+            }
+            p_parser->file_size = 0U;
+            /* A5 can also be the local checkpoint ID. */
+            if (PROTO_FILE_MAGIC_0 == p_parser->checkpoint.device_id) {
+                if (PROTO_CHECKPOINT_MORE != proto_checkpoint_feed(&p_parser->checkpoint,
+                                                                   PROTO_FILE_MAGIC_0,
+                                                                   &p_frame->checkpoint)) {
+                    return reject_frame(p_parser, PROTO_RX_MORE);
+                }
+            }
+        } else {
+            if (p_parser->file_size >= PROTO_FILE_MAX_FRAME) {
+                return reject_frame(p_parser, PROTO_RX_INVALID);
+            }
+            p_wire[p_parser->file_size++] = byte;
+            if (PROTO_FILE_HEADER == p_parser->file_size) {
+                p_parser->file_total = proto_file_request_size(p_wire, p_parser->file_size);
+                if (0U == p_parser->file_total) {
+                    return reject_frame(p_parser, PROTO_RX_INVALID);
+                }
+            }
+            if (p_parser->file_total != p_parser->file_size) {
+                return PROTO_RX_MORE;
+            }
+            const uint16_t total = p_parser->file_total;
+            p_parser->file_size  = 0U;
+            p_parser->file_total = 0U;
+            return (0U != proto_file_request_decode(p_wire, total, &p_frame->file))
+                       ? PROTO_RX_FILE_FRAME
+                       : reject_frame(p_parser, PROTO_RX_INVALID);
+        }
     }
     if (0U != p_parser->mp3_size ||
         (p_parser->options.mp3_enabled && g_proto_mp3_prefix[0U] == byte &&

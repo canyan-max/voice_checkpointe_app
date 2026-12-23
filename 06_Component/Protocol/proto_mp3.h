@@ -32,6 +32,8 @@ typedef enum PROTO_MP3_COMMAND_T {
     PROTO_MP3_STATUS,
     PROTO_MP3_PLAY,
     PROTO_MP3_STOP,
+    PROTO_MP3_DELETE,
+    PROTO_MP3_DELETE_ALL,
 } proto_mp3_command_t;
 
 typedef enum PROTO_MP3_MODE_T {

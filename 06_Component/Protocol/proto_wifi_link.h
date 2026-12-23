@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 /* define ---------------------------------------------------------------------------------------*/
-#define PROTO_WIFI_LINK_PAYLOAD_MAX (240U)
+#define PROTO_WIFI_LINK_PAYLOAD_MAX (528U) /* One 512-byte file DATA frame, with its 16-byte overhead. */
 #define PROTO_WIFI_LINK_HEADER_BYTES (5U)
 #define PROTO_WIFI_LINK_CRC_BYTES (2U)
 #define PROTO_WIFI_LINK_FRAME_MAX \

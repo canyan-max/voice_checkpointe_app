@@ -75,9 +75,12 @@ typedef struct PROTO_CONFIG_MODEM_T {
 } proto_config_modem_t;
 
 typedef struct PROTO_CONFIG_MODEM_IDENTITY_T {
-    char imei[PROTO_CONFIG_IMEI_BYTES + 1U];
-    char iccid[PROTO_CONFIG_ICCID_BYTES + 1U];
-    char imsi[PROTO_CONFIG_IMSI_BYTES + 1U];
+    char    imei[PROTO_CONFIG_IMEI_BYTES + 1U];
+    char    iccid[PROTO_CONFIG_ICCID_BYTES + 1U];
+    char    imsi[PROTO_CONFIG_IMSI_BYTES + 1U];
+    uint8_t signal_present;
+    uint8_t signal_rssi;
+    uint8_t signal_ber;
 } proto_config_modem_identity_t;
 
 typedef struct PROTO_CONFIG_REQUEST_T {

@@ -291,6 +291,7 @@ uint16_t proto_config_encode_read(const proto_config_request_t *p_config,
     static const char s_identity_prefix[] = "CFG:4G,DATA,IDENTITY,{\"imei\":\"";
     static const char s_identity_iccid[]  = "\",\"iccid\":\"";
     static const char s_identity_imsi[]   = "\",\"imsi\":\"";
+    static const char s_identity_csq[]    = "\",\"csq\":\"";
 
     if (NULL == p_config || NULL == p_data || 0U == capacity) {
         return 0U;
@@ -319,13 +320,24 @@ uint16_t proto_config_encode_read(const proto_config_request_t *p_config,
             return 0U;
         }
     } else if (PROTO_CONFIG_4G_READ_IDENTITY == p_config->command) {
-        const proto_config_modem_identity_t *p_identity = &p_config->value.identity;
+        const proto_config_modem_identity_t *p_identity             = &p_config->value.identity;
+        char                                 csq[sizeof("255,255")] = {0};
+        if (0U != p_identity->signal_present) {
+            const int size = snprintf(csq, sizeof(csq), "%u,%u",
+                                      (unsigned int)p_identity->signal_rssi,
+                                      (unsigned int)p_identity->signal_ber);
+            if (size <= 0 || (size_t)size >= sizeof(csq)) {
+                return 0U;
+            }
+        }
         if (0U == config_put(&writer, s_identity_prefix, sizeof(s_identity_prefix) - 1U) ||
             0U == config_put_string(&writer, p_identity->imei, sizeof(p_identity->imei)) ||
             0U == config_put(&writer, s_identity_iccid, sizeof(s_identity_iccid) - 1U) ||
             0U == config_put_string(&writer, p_identity->iccid, sizeof(p_identity->iccid)) ||
             0U == config_put(&writer, s_identity_imsi, sizeof(s_identity_imsi) - 1U) ||
             0U == config_put_string(&writer, p_identity->imsi, sizeof(p_identity->imsi)) ||
+            0U == config_put(&writer, s_identity_csq, sizeof(s_identity_csq) - 1U) ||
+            0U == config_put_string(&writer, csq, sizeof(csq)) ||
             0U == config_put(&writer, s_object_end, sizeof(s_object_end) - 1U)) {
             return 0U;
         }

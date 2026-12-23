@@ -7,7 +7,7 @@
 | 命令（末尾再加 CR LF） | 行为 |
 | --- | --- |
 | `CFG:4G,READ,CONFIG` | 读取 RAM 缓存中的注册 ID、服务器地址和端口 |
-| `CFG:4G,READ,IDENTITY` | 读取 RAM 缓存中的 IMEI、ICCID 和 IMSI |
+| `CFG:4G,READ,IDENTITY` | 读取 RAM 缓存中的 IMEI、ICCID、IMSI 和信号质量 CSQ |
 | `CFG:WIFI,READ,CONFIG` | 读取 RAM 缓存中的热点名称和密码 |
 | `CFG:WIFI,SET,{"ssid":"VoiceBox","password":"MyPass2026"}` | 一起替换热点名称和密码，由 ESP 保存到 NVS 后重启 |
 | `CFG:WIFI,FACTORY_RESET` | 删除 ESP 的自定义热点配置，重启后使用默认名称和密码 |
@@ -33,11 +33,13 @@
 `READ,CONFIG` 和 `READ,IDENTITY` 直接返回 RAM 缓存，不向模块发送 AT 指令。缓存来自上电或配置／重启后
 模块实际读回的值，不使用 `SET` 请求值或默认值填补未读到的字段。4G 查询的是主通道 TCP 服务器；
 Wi-Fi 密码和完整的 4G 标识符在原请求口返回，不写日志。TCP `8080` 没有额外的应用层认证，只向可信网络开放。
-`READ,IDENTITY` 要求三个标识符都已读到，不依赖 `access_id` 或服务器配置。JSON 中三个值都是字符串，保留前导零。
+`READ,IDENTITY` 要求三个标识符都已读到，不依赖 `access_id` 或服务器配置。三个标识符以字符串返回，保留前导零。
+`csq` 为模块 `AT+CSQ` 回读的 `"RSSI,BER"` 原始值，例如 `"18,99"`。没有有效读回时返回 `""`；
+模块实际返回的 `"99,99"` 原样保留，其中 RSSI 为 `99` 表示未知。CSQ 不代表服务器已连通。
 
 ```text
 CFG:4G,DATA,CONFIG,{"access_id":"0123456789ABCDEF","host":"62195.cnsh.iot-tcp.com","port":15000}
-CFG:4G,DATA,IDENTITY,{"imei":"862538061285488","iccid":"89861123214091467470","imsi":"460113988324842"}
+CFG:4G,DATA,IDENTITY,{"imei":"862538061285488","iccid":"89861123214091467470","imsi":"460113988324842","csq":"18,99"}
 CFG:WIFI,DATA,CONFIG,{"ssid":"VoiceBox","password":"MyPass2026"}
 ```
 

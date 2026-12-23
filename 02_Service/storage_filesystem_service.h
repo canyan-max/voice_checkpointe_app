@@ -80,6 +80,13 @@ storage_filesystem_service_ret_t storage_filesystem_service_file_close(void);
 storage_filesystem_service_ret_t storage_filesystem_service_file_replace(const char *p_source,
                                                                         const char *p_destination);
 
+/* Attach metadata to a closed staging file, then replace the destination in one rename. */
+storage_filesystem_service_ret_t storage_filesystem_service_file_publish(const char *p_source,
+                                                                         const char *p_destination,
+                                                                         uint8_t     attribute,
+                                                                         const uint8_t *p_data,
+                                                                         uint32_t       size);
+
 /* Estimated free allocation bytes. File overhead may reduce usable payload. */
 storage_filesystem_service_ret_t storage_filesystem_service_space_get(uint32_t *p_free_bytes);
 /* Remove one regular file; a missing file returns NOT_FOUND. Both calls require the FS lock. */
@@ -104,6 +111,9 @@ storage_filesystem_service_ret_t storage_filesystem_service_reader_close(void);
 storage_filesystem_service_ret_t storage_filesystem_service_stream_write(const uint8_t *p_data,
                                                                          uint32_t size);
 
+/* Flush and close the writer, leaving its temporary file for readback. */
+storage_filesystem_service_ret_t storage_filesystem_service_stream_close(void);
+
 /* NULL destination aborts and removes the temporary file. On publication,
  * attach the attribute before renaming so the previous destination stays intact
  * until the new content and attribute are ready. */
@@ -113,9 +123,9 @@ storage_filesystem_service_ret_t storage_filesystem_service_stream_finish(
 storage_filesystem_service_ret_t storage_filesystem_service_attribute_read(
     const char *p_path, uint8_t attribute, uint8_t *p_data, uint32_t capacity, uint32_t *p_size);
 
-/* Visit regular files directly in the directory. Each name is valid only during
- * the callback. The callback may read attributes; it must not modify the filesystem. */
-typedef void (*storage_filesystem_service_file_visitor_t)(const char *p_name, void *p_context);
+/* Visit regular files directly in the directory. Return zero to stop visiting.
+ * The name is borrowed; the callback may read attributes but must not modify the filesystem. */
+typedef uint8_t (*storage_filesystem_service_file_visitor_t)(const char *p_name, void *p_context);
 
 storage_filesystem_service_ret_t storage_filesystem_service_directory_visit_files(
     const char *p_path, storage_filesystem_service_file_visitor_t pf_visit, void *p_context);

@@ -22,7 +22,7 @@
 #define AT32F435_UART_RS485_RX_SIZE       1024U
 #define AT32F435_UART_VTX316_RX_SIZE        64U
 #define AT32F435_UART_RS485_MASTER_RX_SIZE (256U) /* One complete Modbus RTU response. */
-#define AT32F435_UART_LOG_RX_SIZE         (256U)
+#define AT32F435_UART_LOG_RX_SIZE         (1024U) /* UART5 receives up to 535 wire bytes per frame. */
 
 /* typedef ------------------------------------------------------------------*/
 typedef struct AT32F435_UART_RX_T
@@ -149,6 +149,8 @@ _Static_assert((AT32F435_UART_VTX316_RX_SIZE &
 _Static_assert(0U == (AT32F435_UART_RS485_MASTER_RX_SIZE &
                       (AT32F435_UART_RS485_MASTER_RX_SIZE - 1U)),
                "RS485 master UART RX size must be a power of two");
+_Static_assert(0U == (AT32F435_UART_LOG_RX_SIZE & (AT32F435_UART_LOG_RX_SIZE - 1U)),
+               "UART5 RX size must be a power of two");
 
 /* private  functions  ------------------------------------------------------*/
 /* Serialize the task-side state updates with the UART ISR, independent of RTOS priority. */

@@ -138,6 +138,11 @@ static void remote_event(void *p_context, const e27_d_event_t *p_event)
             remote_report.connection_present = 1U;
             remote_report.connected          = (uint8_t)(0U != p_event->value);
             break;
+        case E27_D_EVENT_SIGNAL:
+            remote_report.signal_present = 1U;
+            remote_report.signal_rssi    = (uint8_t)p_event->value;
+            remote_report.signal_ber     = (uint8_t)p_event->auxiliary;
+            break;
         default:
             break;
     }
@@ -214,6 +219,9 @@ bsp_remote_modem_command_start(const bsp_remote_modem_request_t *p_request,
             break;
         case BSP_REMOTE_MODEM_CONNECTION_QUERY:
             request.command = E27_D_CMD_CONNECT_QUERY;
+            break;
+        case BSP_REMOTE_MODEM_SIGNAL_QUERY:
+            request.command = E27_D_CMD_CSQ;
             break;
         case BSP_REMOTE_MODEM_TRANSPARENT_ENABLE:
             request.command              = E27_D_CMD_SET_MODE;
@@ -322,7 +330,9 @@ platform_err_t bsp_remote_modem_poll(uint32_t                   now_ms,
     }
     if (0U != (remote_report.events & BSP_REMOTE_MODEM_EVENT_COMMAND_DONE) &&
         PLATFORM_ERR_OK != remote_report.command_result) {
-        if (0U != (remote_report.events & BSP_REMOTE_MODEM_EVENT_SIM_NOT_READY)) {
+        if (E27_D_CMD_CSQ == remote_device.command) {
+            plat_log_w("4G signal query failed: ret=%d", (int32_t)remote_report.command_result);
+        } else if (0U != (remote_report.events & BSP_REMOTE_MODEM_EVENT_SIM_NOT_READY)) {
             plat_log_w("4G SIM not recognized");
         } else {
             plat_log_e("4G AT reply failed, ret=%d",

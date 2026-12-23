@@ -432,8 +432,9 @@ storage_filesystem_service_ret_t storage_filesystem_service_directory_visit_file
     }
 
     while ((ret = lfs_dir_read(&storage_filesystem, &directory, &info)) > 0) {
-        if (LFS_TYPE_REG == info.type) {
-            pf_visit(info.name, p_context);
+        if (LFS_TYPE_REG == info.type && 0U == pf_visit(info.name, p_context)) {
+            ret = LFS_ERR_OK;
+            break;
         }
     }
     const int close_ret = lfs_dir_close(&storage_filesystem, &directory);
@@ -520,6 +521,26 @@ storage_filesystem_service_ret_t storage_filesystem_service_file_replace(const c
     }
     return storage_filesystem_service_ret_from_lfs(
         lfs_rename(&storage_filesystem, p_source, p_destination));
+}
+
+storage_filesystem_service_ret_t storage_filesystem_service_file_publish(const char *p_source,
+                                                                         const char *p_destination,
+                                                                         uint8_t     attribute,
+                                                                         const uint8_t *p_data,
+                                                                         uint32_t       size) {
+    if (NULL == p_source || NULL == p_destination || NULL == p_data || 0U == size ||
+        size > LFS_ATTR_MAX) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    if (0U == storage_filesystem_mounted || 0U != storage_filesystem_file_opened ||
+        NULL != p_stream_temp_path || 0U != s_reader_open) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+    const int ret = lfs_setattr(&storage_filesystem, p_source, attribute, p_data, size);
+    if (LFS_ERR_OK != ret) {
+        return storage_filesystem_service_ret_from_lfs(ret);
+    }
+    return storage_filesystem_service_file_replace(p_source, p_destination);
 }
 
 storage_filesystem_service_ret_t storage_filesystem_service_space_get(uint32_t *p_free_bytes) {
@@ -614,6 +635,15 @@ storage_filesystem_service_ret_t storage_filesystem_service_stream_write(const u
     }
     return ((uint32_t)written == size) ? STORAGE_FILESYSTEM_SERVICE_RET_OK :
                                         STORAGE_FILESYSTEM_SERVICE_RET_HW;
+}
+
+storage_filesystem_service_ret_t storage_filesystem_service_stream_close(void) {
+    if (NULL == p_stream_temp_path) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+    const int ret      = lfs_file_close(&storage_filesystem, &s_stream_file);
+    p_stream_temp_path = NULL;
+    return storage_filesystem_service_ret_from_lfs(ret);
 }
 
 storage_filesystem_service_ret_t storage_filesystem_service_stream_finish(

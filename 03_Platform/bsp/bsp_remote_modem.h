@@ -34,6 +34,7 @@ typedef enum
     BSP_REMOTE_MODEM_SECURITY_DISABLE,
     BSP_REMOTE_MODEM_STATUS_ENABLE,
     BSP_REMOTE_MODEM_SERVER_QUERY,
+    BSP_REMOTE_MODEM_SIGNAL_QUERY,
     BSP_REMOTE_MODEM_OPERATION_COUNT
 } bsp_remote_modem_operation_t;
 /* Text is borrowed only for command_start. Channel 1 is the board's link. */
@@ -70,6 +71,9 @@ typedef struct
     uint8_t                     sim_ready;
     uint8_t                     connection_present;
     uint8_t                     connected;
+    uint8_t                     signal_present;
+    uint8_t                     signal_rssi;
+    uint8_t                     signal_ber;
 } bsp_remote_modem_report_t;
 /* DMA only; generated GPIO code already enables power. No reset/reload guesses.
  */

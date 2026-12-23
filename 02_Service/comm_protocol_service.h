@@ -92,6 +92,8 @@ typedef struct COMM_PROTOCOL_ACTIONS_T {
                                       audio_catalog_page_t *p_page);
     comm_protocol_mp3_status_t (*pf_mp3_status)(void);
     proto_mp3_result_t (*pf_mp3_play)(proto_mp3_mode_t mode, uint32_t id);
+    proto_mp3_result_t (*pf_mp3_delete)(uint32_t id); /* Zero means delete all. */
+    void (*pf_file_receive)(const proto_file_frame_t *p_frame);
     proto_rx_recovery_t recovery; /* Zero keeps idle-gap recovery for RS485. */
 } comm_protocol_actions_t;
 

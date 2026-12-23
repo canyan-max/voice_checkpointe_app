@@ -24,6 +24,7 @@
 #define BOARD_MEDIA_STACK_WORDS          (1536U)
 #define BOARD_MEDIA_IDLE_MS              (10U)
 #define BOARD_MEDIA_ACTIVE_MS            (1U)
+#define BOARD_MEDIA_DELETE_LOCK_TIMEOUT_MS (1000U)
 
 /* typedef --------------------------------------------------------------------------------------*/
 typedef enum BOARD_MEDIA_REQUEST_T {
@@ -86,6 +87,10 @@ static TaskHandle_t               p_media_task;
 static board_media_io_t           s_io;
 static qspi_access_t              s_import_lock;
 static audio_import_save_config_t pf_save_config;
+/* The caller reserves the media; only the worker advances or releases this request. */
+static uint8_t  s_delete_active;
+static uint32_t s_delete_id;
+static uint32_t s_delete_last_progress_ms;
 
 /* private  functions  --------------------------------------------------------------------------*/
 static board_media_reboot_t board_media_reboot_get(void);
@@ -122,7 +127,7 @@ static uint32_t board_media_import_result_events(void) {
 }
 
 static uint32_t board_media_dispatch(uint32_t request) {
-    if (0U != remote_file_app_is_active()) {
+    if (0U != remote_file_app_is_active() || 0U != board_media_app_mp3_delete_active()) {
         return (BOARD_MEDIA_REQUEST_AUDIO_IMPORT_TF == request ||
                 BOARD_MEDIA_REQUEST_AUDIO_IMPORT_USB == request)
                    ? BOARD_MEDIA_EVENT_IMPORT_FAILED
@@ -163,6 +168,41 @@ static void board_media_import_led_poll(uint8_t import_active) {
     }
 }
 
+static void board_media_mp3_delete_finish(storage_filesystem_service_ret_t ret) {
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) {
+        plat_log_i("AUDIO_DELETE complete id=%lu stack_free_words=%lu", (unsigned long)s_delete_id,
+                   (unsigned long)uxTaskGetStackHighWaterMark(NULL));
+    } else {
+        plat_log_w("AUDIO_DELETE failed id=%lu ret=%u", (unsigned long)s_delete_id,
+                   (unsigned int)ret);
+    }
+    taskENTER_CRITICAL();
+    s_delete_active = 0U;
+    taskEXIT_CRITICAL();
+    audio_playback_app_remote_media_end();
+}
+
+static void board_media_mp3_delete_poll(void) {
+    if (0U == board_media_app_mp3_delete_active()) {
+        return;
+    }
+    if (0U == s_import_lock.pf_lock(0U)) {
+        if (plat_tick_get_ms() - s_delete_last_progress_ms >= BOARD_MEDIA_DELETE_LOCK_TIMEOUT_MS) {
+            board_media_mp3_delete_finish(STORAGE_FILESYSTEM_SERVICE_RET_BUSY);
+        }
+        return;
+    }
+    uint8_t                                more = 0U;
+    const storage_filesystem_service_ret_t ret  = audio_import_app_delete_stored_step(s_delete_id,
+                                                                                      &more);
+    s_import_lock.pf_unlock();
+    if (0U != more && STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) {
+        s_delete_last_progress_ms = plat_tick_get_ms();
+    } else {
+        board_media_mp3_delete_finish(ret);
+    }
+}
+
 static void board_media_task(void *p_context) {
     (void)p_context;
     for (;;) {
@@ -186,14 +226,18 @@ static void board_media_task(void *p_context) {
         if (0U != was_active && 0U == active) {
             s_io.pf_post_events(BOARD_MEDIA_EVENT_RUN_FAILED);
         }
-        remote_file_app_poll(0U != active || 0U != import_active ||
+        board_media_mp3_delete_poll();
+        const uint8_t delete_active = board_media_app_mp3_delete_active();
+        remote_file_app_poll(0U != active || 0U != import_active || 0U != delete_active ||
                                  BOARD_MEDIA_REBOOT_IDLE != board_media_reboot_get(),
                              NULL != pf_save_config);
 
         uint32_t         request    = 0U;
-        const TickType_t wait_ticks = pdMS_TO_TICKS(
-            (0U != active || 0U != import_active || 0U != remote_file_app_is_active())
-                ? BOARD_MEDIA_ACTIVE_MS : BOARD_MEDIA_IDLE_MS);
+        const TickType_t wait_ticks = pdMS_TO_TICKS((0U != active || 0U != import_active ||
+                                                     0U != delete_active ||
+                                                     0U != remote_file_app_is_active())
+                                                        ? BOARD_MEDIA_ACTIVE_MS
+                                                        : BOARD_MEDIA_IDLE_MS);
         if (pdTRUE == xTaskNotifyWait(0U, UINT32_MAX, &request, wait_ticks)) {
             s_io.pf_post_events(board_media_dispatch(request));
         }
@@ -566,6 +610,36 @@ static void board_media_audio_release_if_idle(board_media_menu_t *p_menu) {
 }
 
 /* exported functions ---------------------------------------------------------------------------*/
+uint8_t board_media_app_mp3_delete_active(void) {
+    taskENTER_CRITICAL();
+    const uint8_t active = s_delete_active;
+    taskEXIT_CRITICAL();
+    return active;
+}
+
+platform_err_t board_media_app_mp3_delete_request(uint32_t id) {
+    if (NULL == p_media_task || NULL == s_import_lock.pf_lock) {
+        return PLATFORM_ERR_HW;
+    }
+    if (BOARD_MEDIA_REBOOT_IDLE != board_media_reboot_get() ||
+        0U == audio_playback_app_qspi_edit_try_begin()) {
+        return PLATFORM_ERR_BUSY;
+    }
+    const platform_err_t ret = (0U == id) ? PLATFORM_ERR_OK : audio_import_app_catalog_check(id);
+    if (PLATFORM_ERR_OK != ret) {
+        audio_playback_app_remote_media_end();
+        return ret;
+    }
+
+    const uint32_t now_ms = plat_tick_get_ms();
+    taskENTER_CRITICAL();
+    s_delete_id               = id;
+    s_delete_last_progress_ms = now_ms;
+    s_delete_active           = 1U;
+    taskEXIT_CRITICAL();
+    return PLATFORM_ERR_OK;
+}
+
 uint8_t board_media_app_start(const board_media_io_t    *p_io,
                               const qspi_access_t       *p_import_lock,
                               audio_import_save_config_t pf_config_save) {
@@ -585,7 +659,8 @@ uint8_t board_media_app_start(const board_media_io_t    *p_io,
     if (NULL != p_import_lock) {
         s_import_lock = *p_import_lock;
     }
-    if (NULL != s_io.pf_remote_send && 0U == remote_file_app_init(s_io.pf_remote_send)) {
+    if ((NULL != s_io.pf_remote_send || NULL != s_io.pf_wifi_file_send) &&
+        0U == remote_file_app_init(s_io.pf_remote_send, s_io.pf_wifi_file_send, p_import_lock)) {
         plat_log_e("REMOTE_FILE queue unavailable");
     }
     pf_save_config = (NULL != p_import_lock) ? pf_config_save : NULL;

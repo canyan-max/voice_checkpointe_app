@@ -15,12 +15,15 @@
 #define REMOTE_MODEM_IDENTITY_ICCID (1U << 1)
 #define REMOTE_MODEM_IDENTITY_IMSI  (1U << 2)
 #define REMOTE_MODEM_IDENTITY_ID    (1U << 3)
+#define REMOTE_MODEM_IDENTITY_SIGNAL (1U << 4)
 typedef struct
 {
     char    imei[REMOTE_MODEM_IMEI_SIZE + 1U];
     char    iccid[REMOTE_MODEM_ICCID_SIZE + 1U];
     char    imsi[REMOTE_MODEM_IMSI_SIZE + 1U];
     char    id[REMOTE_MODEM_ID_SIZE + 1U];
+    uint8_t signal_rssi;
+    uint8_t signal_ber;
     uint8_t valid_mask;
 } remote_modem_identity_t;
 typedef enum
@@ -88,6 +91,7 @@ typedef struct
     uint8_t               retry_target;
     uint8_t               boot_ready;
     uint8_t               config_takeover;
+    uint8_t               skip_signal_query; /* Skip CSQ on the reread after a signal timeout. */
 } remote_modem_service_t;
 
 /* A separate stream instance for transparent 4G data. Zero used resets it. */

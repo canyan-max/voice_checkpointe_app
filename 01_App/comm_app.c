@@ -14,6 +14,7 @@
 #include "comm_app.h"
 #include "audio_import_app.h"
 #include "audio_playback_app.h"
+#include "board_media_app.h"
 #include "plat_log.h"
 #include "plat_sys.h"
 #include "remote_modem_app.h"
@@ -35,7 +36,7 @@
 #define COMM_MASTER_SLOT_MS        (500U) /* Alternate stations; ~1 s per station. */
 #define COMM_MASTER_RESPONSE_MS    (350U)
 #define COMM_MASTER_TX_MS          (25U)  /* Eight characters at 9600 baud. */
-#define COMM_MASTER_REPLY_BYTES    (5U + 2U * ENERGY_BMS_REGISTER_COUNT)
+#define COMM_MASTER_REPLY_BYTES    (5U + 2U * ENERGY_BMS_POLL_REGISTER_COUNT)
 
 _Static_assert(PROTO_CONFIG_ACCESS_ID_BYTES == REMOTE_MODEM_ID_SIZE, "4G ID length mismatch");
 _Static_assert(PROTO_CONFIG_HOST_MAX == REMOTE_MODEM_HOST_MAX, "4G host length mismatch");
@@ -157,6 +158,9 @@ static platform_err_t comm_modem_identity_get(proto_config_modem_identity_t *p_i
         memcpy(p_identity->imei, identity.imei, sizeof(identity.imei));
         memcpy(p_identity->iccid, identity.iccid, sizeof(identity.iccid));
         memcpy(p_identity->imsi, identity.imsi, sizeof(identity.imsi));
+        p_identity->signal_present = (0U != (identity.valid_mask & REMOTE_MODEM_IDENTITY_SIGNAL));
+        p_identity->signal_rssi    = identity.signal_rssi;
+        p_identity->signal_ber     = identity.signal_ber;
     }
     return ret;
 }
@@ -195,7 +199,15 @@ static proto_mp3_result_t comm_mp3_list(uint8_t               offset,
                                         uint8_t               budget,
                                         uint8_t               entry_overhead,
                                         audio_catalog_page_t *p_page) {
+    if (0U != board_media_app_mp3_delete_active()) {
+        return PROTO_MP3_BUSY;
+    }
     return comm_mp3_result(audio_import_app_catalog_page(offset, budget, entry_overhead, p_page));
+}
+
+static proto_mp3_result_t comm_mp3_delete(uint32_t id) {
+    const platform_err_t ret = board_media_app_mp3_delete_request(id);
+    return (PLATFORM_ERR_PARAM == ret) ? PROTO_MP3_NOT_FOUND : comm_mp3_result(ret);
 }
 
 static comm_protocol_mp3_status_t comm_mp3_status(void) {
@@ -473,6 +485,7 @@ void comm_app_bind_board_actions(comm_protocol_actions_t *p_actions) {
     p_actions->pf_mp3_status           = comm_mp3_status;
     p_actions->pf_mp3_play             = comm_mp3_play;
     p_actions->pf_mp3_stop             = comm_mp3_stop;
+    p_actions->pf_mp3_delete           = comm_mp3_delete;
 }
 
 platform_err_t comm_app_init(const comm_app_io_t           *p_io,

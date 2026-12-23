@@ -17,6 +17,7 @@
 #include <stdbool.h>
 #include "proto_checkpoint.h"
 #include "proto_config.h"
+#include "proto_file_transfer.h"
 #include "proto_modbus.h"
 #include "proto_mp3.h"
 
@@ -36,6 +37,7 @@ typedef enum PROTO_RX_RESULT_T {
     PROTO_RX_CONFIG_INVALID,
     PROTO_RX_MODBUS_READ_FRAME,
     PROTO_RX_MP3_FRAME,
+    PROTO_RX_FILE_FRAME,
 } proto_rx_result_t;
 
 typedef enum PROTO_RX_RECOVERY_T {
@@ -47,12 +49,15 @@ typedef struct PROTO_RX_OPTIONS_T {
     proto_rx_recovery_t recovery;
     bool                config_enabled;
     bool                mp3_enabled;
+    bool                file_enabled;
 } proto_rx_options_t;
 
 typedef struct PROTO_RX_PARSER_T {
     proto_checkpoint_parser_t checkpoint;
     proto_config_parser_t     config;
     const uint8_t            *p_modbus_units;
+    uint16_t                  file_size;
+    uint16_t                  file_total;
     uint8_t                   modbus_unit_count;
     uint8_t                   modbus_size;
     uint8_t                   mp3_size;
@@ -66,6 +71,7 @@ typedef union PROTO_RX_FRAME_T {
     proto_config_bytes_t       config;
     proto_modbus_request_t     modbus;
     proto_mp3_frame_t          mp3;
+    proto_file_frame_t         file;
 } proto_rx_frame_t;
 
 /* variables ------------------------------------------------------------------------------------*/

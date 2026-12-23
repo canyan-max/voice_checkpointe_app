@@ -223,6 +223,11 @@ static void comm_modbus_handle(comm_protocol_service_t      *p_service,
     }
 }
 
+static uint32_t comm_mp3_get_id(const uint8_t *p_data) {
+    return (uint32_t)p_data[0U] | ((uint32_t)p_data[1U] << 8U) | ((uint32_t)p_data[2U] << 16U) |
+           ((uint32_t)p_data[3U] << 24U);
+}
+
 static void comm_mp3_put_id(uint8_t *p_data, uint32_t id) {
     for (uint8_t i = 0U; i < 4U; ++i) {
         p_data[i] = (uint8_t)(id >> (8U * i));
@@ -295,9 +300,8 @@ static void comm_mp3_handle(comm_protocol_service_t *p_service,
         case PROTO_MP3_PLAY:
             if (5U == p_request->size && NULL != p_service->actions.pf_mp3_play) {
                 const uint8_t *p_data = p_request->p_payload;
-                const uint32_t id   = (uint32_t)p_data[1U] | ((uint32_t)p_data[2U] << 8U) |
-                                      ((uint32_t)p_data[3U] << 16U) | ((uint32_t)p_data[4U] << 24U);
-                const uint8_t  mode = p_data[0U];
+                const uint32_t id     = comm_mp3_get_id(&p_data[1U]);
+                const uint8_t  mode   = p_data[0U];
                 if (mode >= PROTO_MP3_MODE_SINGLE && mode <= PROTO_MP3_MODE_SEQUENCE &&
                     ((PROTO_MP3_MODE_SEQUENCE == mode) == (0U == id))) {
                     result = p_service->actions.pf_mp3_play((proto_mp3_mode_t)mode, id);
@@ -310,6 +314,19 @@ static void comm_mp3_handle(comm_protocol_service_t *p_service,
                 result                   = (PLATFORM_ERR_OK == ret)     ? PROTO_MP3_OK
                                            : (PLATFORM_ERR_BUSY == ret) ? PROTO_MP3_BUSY
                                                                         : PROTO_MP3_FAILED;
+            }
+            break;
+        case PROTO_MP3_DELETE:
+            if (4U == p_request->size && NULL != p_service->actions.pf_mp3_delete) {
+                const uint32_t id = comm_mp3_get_id(p_request->p_payload);
+                if (0U != id) {
+                    result = p_service->actions.pf_mp3_delete(id);
+                }
+            }
+            break;
+        case PROTO_MP3_DELETE_ALL:
+            if (0U == p_request->size && NULL != p_service->actions.pf_mp3_delete) {
+                result = p_service->actions.pf_mp3_delete(0U);
             }
             break;
         default:
@@ -374,6 +391,9 @@ void comm_protocol_service_feed(comm_protocol_service_t *p_service,
             case PROTO_RX_MP3_FRAME:
                 comm_mp3_handle(p_service, &frame.mp3);
                 break;
+            case PROTO_RX_FILE_FRAME:
+                p_service->actions.pf_file_receive(&frame.file);
+                break;
             case PROTO_RX_INVALID:
                 invalid = 1U;
                 break;
@@ -406,6 +426,7 @@ platform_err_t comm_protocol_service_init(comm_protocol_service_t       *p_servi
                           NULL != p_actions->pf_modem_identity_get ||
                           NULL != p_actions->pf_wifi_config_get,
         .mp3_enabled    = NULL != p_actions->pf_mp3_status,
+        .file_enabled   = NULL != p_actions->pf_file_receive,
     };
     if ((NULL != p_actions->pf_modbus_read && storage_bytes < PROTO_MODBUS_READ_MAX_REPLY) ||
         0U == proto_rx_init(&p_service->rx, p_actions->pf_checkpoint_id(), (uint8_t *)p_storage,

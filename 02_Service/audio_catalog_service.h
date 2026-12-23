@@ -21,6 +21,9 @@ extern "C" {
 /* define ---------------------------------------------------------------------------------------*/
 
 #define AUDIO_LIBRARY_DIRECTORY "/audio"
+#define AUDIO_LIBRARY_LOCAL_TEMP_PATH AUDIO_LIBRARY_DIRECTORY "/import.tmp"
+#define AUDIO_LIBRARY_REMOTE_TEMP_PATH AUDIO_LIBRARY_DIRECTORY "/remote.tmp"
+#define AUDIO_LIBRARY_LEGACY_TEMP_PATH "/remote-mp3.tmp" /* Removed by delete all. */
 #define AUDIO_LIBRARY_TRACK_PATH_FORMAT AUDIO_LIBRARY_DIRECTORY "/%lu.mp3"
 #define AUDIO_LIBRARY_TRACK_PATH_CAPACITY (sizeof(AUDIO_LIBRARY_DIRECTORY "/4294967295.mp3"))
 #define AUDIO_CATALOG_MAX_TRACKS (128U)

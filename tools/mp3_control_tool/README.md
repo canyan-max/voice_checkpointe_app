@@ -13,6 +13,8 @@ mp3> status
 mp3> stop
 mp3> loop 3
 mp3> sequence
+mp3> delete 1
+mp3> delete all
 mp3> exit
 ```
 
@@ -30,5 +32,7 @@ mp3> exit
 ```
 
 `list` 自动翻页，每行显示一个曲目编号和标题。没有标题的曲目只显示编号。`play`、`loop`、`sequence` 和 `stop` 返回 `Request accepted` 代表请求已入队，用 `status` 确认起播或停播。开始另一种播放前，先停止并等状态回到 `idle`。协议见 [MP3 播放控制协议](../../99_Doc/MP3播放控制协议.md)。
+
+`delete 1` 删除曲目 1，`delete all` 清空板上曲库和 MP3 暂存文件，`delet` 也能用。播放中先 `stop`，删除受理后用 `list` 确认结果；如果仍返回忙，等媒体任务执行完再查。
 
 在本目录从源码构建：`cargo build --release --locked`。

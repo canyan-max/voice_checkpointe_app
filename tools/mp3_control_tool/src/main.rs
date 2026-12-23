@@ -15,10 +15,13 @@ const LIST: u8 = 1;
 const STATUS: u8 = 2;
 const PLAY: u8 = 3;
 const STOP: u8 = 4;
+const DELETE: u8 = 5;
+const DELETE_ALL: u8 = 6;
 const RESPONSE: u8 = 0x80;
 const DEFAULT_BOARD_ID: u8 = 0x02;
 
-const COMMANDS: &str = "Commands: list | status | play <track> | loop <track> | sequence | stop";
+const COMMANDS: &str =
+    "Commands: list | status | play <track> | loop <track> | sequence | stop | delete <track|all>";
 const HELP: &str = "Usage: mp3_control_tool (select a port and baud rate interactively)\n\
     Usage: mp3_control_tool [--baud <rate>] <COM port> <board ID> [command]\n\
     Example: mp3_control_tool --baud 115200 COM14 0x06 list\n\
@@ -233,6 +236,15 @@ fn parse_command(args: &[&str]) -> AnyResult<(u8, Vec<u8>)> {
         ["list"] => LIST,
         ["status"] => STATUS,
         ["stop"] => STOP,
+        ["delete" | "delet", "all"] => DELETE_ALL,
+        ["delete" | "delet", track] => {
+            let track = track.parse::<u32>()?;
+            if track == 0 {
+                return Err("Track ID must be nonzero; use delete all to clear the library".into());
+            }
+            payload.extend_from_slice(&track.to_le_bytes());
+            DELETE
+        }
         ["sequence"] => {
             payload.extend_from_slice(&[3, 0, 0, 0, 0]);
             PLAY
@@ -271,6 +283,10 @@ fn execute_command(
     match command {
         STATUS => show_status(&data),
         _ if !data.is_empty() => Err("Unexpected command reply payload".into()),
+        DELETE | DELETE_ALL => {
+            println!("Deletion queued. Use list to check the catalog after deletion.");
+            Ok(())
+        }
         _ => {
             println!("Request accepted. Use status to confirm the player state.");
             Ok(())
@@ -451,6 +467,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_requires_an_explicit_track_or_all() {
+        assert_eq!(
+            parse_command(&["delete", "1"]).unwrap(),
+            (5, vec![1, 0, 0, 0])
+        );
+        assert_eq!(parse_command(&["delet", "all"]).unwrap(), (6, vec![]));
+        assert!(parse_command(&["delete", "0"]).is_err());
+        assert!(parse_command(&["delete"]).is_err());
+    }
 
     #[test]
     fn accepts_only_matching_response_across_reads() {

@@ -22,7 +22,6 @@
 #include "storage_filesystem_service.h"
 /* define   -------------------------------------------------------------------------------------*/
 
-#define AUDIO_IMPORT_TEMP_PATH AUDIO_LIBRARY_DIRECTORY "/import.tmp"
 #define AUDIO_IMPORT_TITLE_ATTR (1U)
 /* 255 UTF-16 units, at most three UTF-8 bytes per unit, plus the log terminator. */
 #define AUDIO_IMPORT_TITLE_CAPACITY (FF_MAX_LFN * 3U + 1U)
@@ -538,7 +537,7 @@ static void audio_import_open_destination(void) {
     }
     /* A reset during a previous import can leave an incomplete temp file behind. */
     storage_filesystem_service_ret_t ret = storage_filesystem_service_file_remove(
-        AUDIO_IMPORT_TEMP_PATH);
+        AUDIO_LIBRARY_LOCAL_TEMP_PATH);
     if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret ||
         STORAGE_FILESYSTEM_SERVICE_RET_NOT_FOUND == ret) {
         ret = storage_filesystem_service_space_get(&s_free_before_copy);
@@ -550,7 +549,7 @@ static void audio_import_open_destination(void) {
         ret = storage_filesystem_service_directory_ensure(AUDIO_LIBRARY_DIRECTORY);
     }
     if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret && 0U == too_large) {
-        ret = storage_filesystem_service_stream_open(AUDIO_IMPORT_TEMP_PATH);
+        ret = storage_filesystem_service_stream_open(AUDIO_LIBRARY_LOCAL_TEMP_PATH);
     }
     s_lock.pf_unlock();
     if (0U != too_large || STORAGE_FILESYSTEM_SERVICE_RET_NO_SPACE == ret) {
@@ -678,12 +677,13 @@ static void audio_import_cleanup_step(void) {
 
 /* exported functions ---------------------------------------------------------------------------*/
 
-static void audio_import_catalog_visit(const char *p_name, void *p_context) {
+static uint8_t audio_import_catalog_visit(const char *p_name, void *p_context) {
     const uint32_t id         = audio_catalog_stored_id_get(p_name);
     uint8_t       *p_overflow = p_context;
     if (0U != id && NULL != p_overflow && 0U == audio_catalog_add(&s_catalog, id)) {
         *p_overflow = 1U;
     }
+    return 1U;
 }
 
 static void audio_import_catalog_title_read(size_t index, uint8_t log_title) {
@@ -795,6 +795,154 @@ platform_err_t audio_import_app_catalog_snapshot(audio_catalog_t *p_snapshot) {
         memcpy(p_snapshot->ids, s_catalog.ids, s_catalog.count * sizeof(s_catalog.ids[0]));
         p_snapshot->count = s_catalog.count;
     }
+    taskEXIT_CRITICAL();
+    return ret;
+}
+
+/* Boot and the media task are the only writers; lookups here run in the media task. */
+static size_t audio_import_catalog_insert_index(uint32_t id) {
+    size_t index = 0U;
+    while (index < s_catalog.count && s_catalog.ids[index] < id) {
+        ++index;
+    }
+    return index;
+}
+
+static uint8_t audio_import_find_stored(const char *p_name, void *p_context) {
+    uint32_t *p_id = p_context;
+    *p_id          = audio_catalog_stored_id_get(p_name);
+    return 0U == *p_id;
+}
+
+static storage_filesystem_service_ret_t audio_import_remove_temporary_files(void) {
+    static const char *const         p_paths[] = {AUDIO_LIBRARY_LOCAL_TEMP_PATH,
+                                                  AUDIO_LIBRARY_REMOTE_TEMP_PATH,
+                                                  AUDIO_LIBRARY_LEGACY_TEMP_PATH};
+    storage_filesystem_service_ret_t failure   = STORAGE_FILESYSTEM_SERVICE_RET_OK;
+    for (size_t i = 0U; i < sizeof(p_paths) / sizeof(p_paths[0U]); ++i) {
+        const storage_filesystem_service_ret_t ret = storage_filesystem_service_file_remove(
+            p_paths[i]);
+        if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret &&
+            STORAGE_FILESYSTEM_SERVICE_RET_NOT_FOUND != ret) {
+            failure = ret;
+        }
+    }
+    return failure;
+}
+
+static void audio_import_catalog_remove(uint32_t id) {
+    const size_t index = audio_import_catalog_insert_index(id);
+    if (index == s_catalog.count || id != s_catalog.ids[index]) {
+        return;
+    }
+    taskENTER_CRITICAL();
+    const platform_err_t previous = s_catalog_result;
+    s_catalog_result              = PLATFORM_ERR_BUSY;
+    taskEXIT_CRITICAL();
+    for (size_t pos = index + 1U; pos < s_catalog.count; ++pos) {
+        s_catalog.ids[pos - 1U]    = s_catalog.ids[pos];
+        s_catalog_titles[pos - 1U] = s_catalog_titles[pos];
+    }
+    --s_catalog.count;
+    taskENTER_CRITICAL();
+    s_catalog_result = previous;
+    taskEXIT_CRITICAL();
+}
+
+storage_filesystem_service_ret_t audio_import_app_delete_stored_step(uint32_t id, uint8_t *p_more) {
+    if (NULL == p_more || AUDIO_IMPORT_IDLE != s_state) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+    *p_more           = 0U;
+    const uint8_t all = (0U == id);
+    if (0U != all) {
+        const storage_filesystem_service_ret_t
+            ret = storage_filesystem_service_directory_visit_files(AUDIO_LIBRARY_DIRECTORY,
+                                                                   audio_import_find_stored, &id);
+        if (STORAGE_FILESYSTEM_SERVICE_RET_OK != ret &&
+            STORAGE_FILESYSTEM_SERVICE_RET_NOT_FOUND != ret) {
+            return ret;
+        }
+        if (0U == id) {
+            /* Scanning the disk also handles a catalog that overflowed before deletion. */
+            taskENTER_CRITICAL();
+            s_catalog.count  = 0U;
+            s_catalog_result = PLATFORM_ERR_OK;
+            taskEXIT_CRITICAL();
+            return audio_import_remove_temporary_files();
+        }
+    }
+
+    char      path[AUDIO_LIBRARY_TRACK_PATH_CAPACITY] = {0};
+    const int length = snprintf(path, sizeof(path), AUDIO_LIBRARY_TRACK_PATH_FORMAT,
+                                (unsigned long)id);
+    if (length < 0 || (size_t)length >= sizeof(path)) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    const storage_filesystem_service_ret_t ret = storage_filesystem_service_file_remove(path);
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret ||
+        STORAGE_FILESYSTEM_SERVICE_RET_NOT_FOUND == ret) {
+        audio_import_catalog_remove(id);
+    }
+    *p_more = (0U != all && STORAGE_FILESYSTEM_SERVICE_RET_OK == ret);
+    return ret;
+}
+
+storage_filesystem_service_ret_t audio_import_app_catalog_accept(uint32_t id) {
+    if (0U == id) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    if (AUDIO_IMPORT_IDLE != s_state || PLATFORM_ERR_OK != s_catalog_result) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_STATE;
+    }
+    if (s_catalog.count == AUDIO_CATALOG_MAX_TRACKS) {
+        const size_t index = audio_import_catalog_insert_index(id);
+        if (index == s_catalog.count || id != s_catalog.ids[index]) {
+            return STORAGE_FILESYSTEM_SERVICE_RET_NO_SPACE;
+        }
+    }
+    return STORAGE_FILESYSTEM_SERVICE_RET_OK;
+}
+
+storage_filesystem_service_ret_t audio_import_app_publish_staged(
+    const char *p_temp_path, uint32_t id, const audio_catalog_title_t *p_title) {
+    if (NULL == p_temp_path || NULL == p_title || 0U == p_title->size ||
+        p_title->size > sizeof(p_title->bytes)) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+    const storage_filesystem_service_ret_t allowed = audio_import_app_catalog_accept(id);
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK != allowed) {
+        return allowed;
+    }
+    char      path[AUDIO_LIBRARY_TRACK_PATH_CAPACITY] = {0};
+    const int length = snprintf(path, sizeof(path), AUDIO_LIBRARY_TRACK_PATH_FORMAT,
+                                (unsigned long)id);
+    if (length < 0 || (size_t)length >= sizeof(path) || 0 == strcmp(p_temp_path, path)) {
+        return STORAGE_FILESYSTEM_SERVICE_RET_PARAM;
+    }
+
+    const size_t index = audio_import_catalog_insert_index(id);
+    taskENTER_CRITICAL();
+    s_catalog_result = PLATFORM_ERR_BUSY;
+    taskEXIT_CRITICAL();
+
+    const storage_filesystem_service_ret_t
+        ret = storage_filesystem_service_file_publish(p_temp_path, path, AUDIO_IMPORT_TITLE_ATTR,
+                                                      p_title->bytes, p_title->size);
+    if (STORAGE_FILESYSTEM_SERVICE_RET_OK == ret) {
+        /* Once the file is committed, update the same RAM catalog used by list and playback. */
+        if (index == s_catalog.count || id != s_catalog.ids[index]) {
+            for (size_t pos = s_catalog.count; pos > index; --pos) {
+                s_catalog.ids[pos]    = s_catalog.ids[pos - 1U];
+                s_catalog_titles[pos] = s_catalog_titles[pos - 1U];
+            }
+            s_catalog.ids[index] = id;
+            ++s_catalog.count;
+        }
+        s_catalog_titles[index] = *p_title;
+    }
+    taskENTER_CRITICAL();
+    s_catalog_result = PLATFORM_ERR_OK;
     taskEXIT_CRITICAL();
     return ret;
 }
