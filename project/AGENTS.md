@@ -14,5 +14,5 @@
 
 1. 重新生成前保留可对比的 Git 提交，生成后先和该提交比较。重点检查 `project/src/at32_sdio.c`、`project/src/sd_diskio.c`，生成器会覆盖这两个文件中已有的自维护逻辑。
 2. 保留本次有意修改的 `.ATWP`、引脚和时钟配置。按差异恢复 SDIO 的接收流控、软件超时、缓冲区边界检查、异常清理及 FatFs 底层错误码日志；同时核对 `freertos_app.c`，USB Host 轮询由 `board_media_app` 持有。
-3. 如果 Keil 报错要求恢复 checkpoint SDIO 或 SD disk 补丁，按第 2 步恢复对应文件。补丁标记应随修补代码放在生成器覆盖的区域，检查放在 user code 区；只补回标记会掩盖问题。
+3. Keil 在 Build / Rebuild 前通过 [TF/SDIO 补丁检查](../tools/check_tf_sdio_patches.ps1) 核对实际代码。仅当缺少补丁的文件与已核对的 Work Bench V1.2.07 生成结果一致，且 Git 暂存区没有这两个文件的改动时，才从当前 `HEAD` 恢复对应文件并继续编译。生成前先提交需要保留的 TF/SDIO 改动；遇到新分频、新版生成器或其他未识别的差异，脚本会停止，请按第 2 步处理。保留源文件里的 `#error`；只补宏不会通过检查。单独运行脚本且不传 `-RestoreKnown` 时只检查，不写文件。
 4. 完整编译后板测 TF 导入、TF 升级和读卡中拔卡后重插。编译通过不能验证这些路径。
