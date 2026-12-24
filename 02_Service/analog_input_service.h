@@ -29,6 +29,7 @@ typedef struct ANALOG_INPUT_SAMPLE_T {
     uint32_t audio_sample_ms;
     uint16_t input_raw;
     uint16_t audio_raw;
+    uint16_t audio_mv; /* Voltage at the ADC pin. */
     bool     input_valid;
     bool     audio_valid;
 } analog_input_sample_t;

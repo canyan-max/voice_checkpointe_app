@@ -17,6 +17,7 @@
 #include "audio_playback_app.h"
 #include "audio_volume_app.h"
 #include "board_media_app.h"
+#include "camera_audio_activity_service.h"
 #include "camera_power_service.h"
 #include "key_input_service.h"
 #include "plat_log.h"
@@ -26,6 +27,7 @@
 /* define   -------------------------------------------------------------------------------------*/
 #define BOARD_POLL_PERIOD_MS            (10U)
 #define BOARD_POLL_ADC_ERROR_LOG_MS     (1000U)
+#define BOARD_POLL_ADC_SAMPLE_LOG_MS    (0U) /* Set to 1000U for PA0 peak diagnostics. */
 #define BOARD_POLL_STACK_WORDS          (1536U)
 #define BOARD_POLL_FIRST_SW             (3U)
 
@@ -123,18 +125,74 @@ static void board_poll_camera_power(uint32_t now_ms, const analog_input_sample_t
     }
 }
 
+static void board_poll_camera_audio(uint32_t now_ms, const analog_input_sample_t *p_sample) {
+    static bool s_detected_active;
+    static bool s_requested_active;
+    static bool s_queue_error_logged;
+
+    const camera_audio_activity_event_t event = camera_audio_activity_service_poll(now_ms,
+                                                                                   p_sample);
+    if (CAMERA_AUDIO_ACTIVITY_EVENT_ACTIVE == event) {
+        s_detected_active    = true;
+        s_queue_error_logged = false;
+        plat_log_i("CAMERA_AUDIO active sample_mv=%u", (unsigned int)p_sample->audio_mv);
+    } else if (CAMERA_AUDIO_ACTIVITY_EVENT_QUIET == event) {
+        s_detected_active    = false;
+        s_queue_error_logged = false;
+        plat_log_i("CAMERA_AUDIO quiet sample_mv=%u", (unsigned int)p_sample->audio_mv);
+    }
+
+    if (s_detected_active == s_requested_active) {
+        return;
+    }
+    /* Keep the latest detection state and retry if the player queue is full. */
+    const platform_err_t ret = audio_playback_app_emergency_set(s_detected_active ? 1U : 0U);
+    if (PLATFORM_ERR_OK == ret) {
+        s_requested_active = s_detected_active;
+    } else if (!s_queue_error_logged) {
+        s_queue_error_logged = true;
+        plat_log_w("CAMERA_AUDIO player_request_pending active=%u ret=%d",
+                   (unsigned int)s_detected_active, (int)ret);
+    }
+}
+
 static void board_poll_analog(uint32_t now_ms, bool camera_ready) {
     static uint32_t s_last_error_log_ms;
+#if BOARD_POLL_ADC_SAMPLE_LOG_MS > 0U
+    static uint32_t s_last_sample_log_ms;
+    static uint16_t s_audio_peak_mv;
+    static bool     s_audio_window_valid;
+#endif
 
-    platform_err_t ret = analog_input_service_poll(now_ms);
+    platform_err_t        ret          = analog_input_service_poll(now_ms);
+    analog_input_sample_t sample       = {0};
+    const platform_err_t  snapshot_ret = analog_input_service_get_latest(&sample);
     if (camera_ready) {
-        analog_input_sample_t sample       = {0};
-        const platform_err_t  snapshot_ret = analog_input_service_get_latest(&sample);
         board_poll_camera_power(now_ms, &sample);
-        if (PLATFORM_ERR_OK == ret) {
-            ret = snapshot_ret;
-        }
     }
+    board_poll_camera_audio(now_ms, (PLATFORM_ERR_OK == snapshot_ret) ? &sample : NULL);
+    if (PLATFORM_ERR_OK == ret) {
+        ret = snapshot_ret;
+    }
+#if BOARD_POLL_ADC_SAMPLE_LOG_MS > 0U
+    const uint32_t window_ms = now_ms - s_last_sample_log_ms;
+    /* Exclude audio snapshots carried over from before this window. */
+    if (PLATFORM_ERR_OK == snapshot_ret && sample.audio_valid &&
+        (now_ms - sample.audio_sample_ms) <= window_ms) {
+        if (sample.audio_mv > s_audio_peak_mv) {
+            s_audio_peak_mv = sample.audio_mv;
+        }
+        s_audio_window_valid = true;
+    }
+    if (window_ms >= BOARD_POLL_ADC_SAMPLE_LOG_MS) {
+        if (s_audio_window_valid) {
+            plat_log_i("ADC sample pa0_max_mv=%u", (unsigned int)s_audio_peak_mv);
+        }
+        s_last_sample_log_ms = now_ms;
+        s_audio_peak_mv      = 0U;
+        s_audio_window_valid = false;
+    }
+#endif
     if (PLATFORM_ERR_OK != ret && (now_ms - s_last_error_log_ms) >= BOARD_POLL_ADC_ERROR_LOG_MS) {
         s_last_error_log_ms = now_ms;
         plat_log_w("ADC sampling failed: ret=%d", (int)ret);

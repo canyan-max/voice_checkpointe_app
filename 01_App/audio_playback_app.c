@@ -1152,32 +1152,26 @@ static platform_err_t audio_app_stop_handle(audio_app_player_runtime_t *p_runtim
     return ret;
 }
 
-static void audio_app_emergency_handle(uint8_t emergency_active)
-{
-    audio_player_service_state_t player_state;
-    platform_err_t ret;
-
-    player_state = audio_player_service_state_get(&audio_app_player_service);
-    if((AUDIO_PLAYER_SERVICE_STATE_PREPARING == player_state) ||
-       (AUDIO_PLAYER_SERVICE_STATE_PLAYING_CS4344 == player_state))
-    {
+static void audio_app_emergency_handle(const audio_app_player_runtime_t *p_runtime,
+                                       uint8_t                           emergency_active) {
+    const audio_player_service_state_t player_state =
+        audio_player_service_state_get(&audio_app_player_service);
+    if ((AUDIO_PLAYER_SERVICE_STATE_PREPARING == player_state) ||
+        (AUDIO_PLAYER_SERVICE_STATE_PLAYING_CS4344 == player_state)) {
         audio_app_decoder_stop_request();
     }
-    ret = audio_player_service_emergency_set(&audio_app_player_service,
-                                             emergency_active);
+    const platform_err_t ret =
+        audio_player_service_emergency_set(&audio_app_player_service, emergency_active);
     audio_app_ready_queue_flush();
-    if(0U != emergency_active)
-    {
-        audio_app_voice_presentation_abort();
-    }
-    if((0U != emergency_active) &&
-       (AUDIO_PLAYER_SERVICE_STATE_PLAYING_VOICE_SYNTHESIS == player_state))
-    {
+    if ((0U != emergency_active) &&
+        (AUDIO_PLAYER_SERVICE_STATE_PLAYING_VOICE_SYNTHESIS == player_state)) {
+        /* Finish this TTS presentation normally; a voice-only PIR owns no display. */
+        if (0U == audio_app_voice_preserves_presentation(p_runtime)) {
+            audio_app_voice_presentation_finish();
+        }
         audio_app_voice_request_finish(PLATFORM_ERR_BUSY);
     }
-    plat_log_i("Audio emergency=%u ret=%d",
-               (unsigned int)emergency_active,
-               (int32_t)ret);
+    plat_log_i("Audio emergency=%u ret=%d", (unsigned int)emergency_active, (int32_t)ret);
 }
 
 static void audio_app_play_reject(const audio_app_player_command_t *p_command,
@@ -1563,7 +1557,7 @@ static void audio_app_player_commands_process(
                 p_runtime->emergency_active = command.emergency_active;
                 audio_app_mp3_plan_clear(p_runtime);
                 audio_app_replacement_cancel(p_runtime);
-                audio_app_emergency_handle(command.emergency_active);
+                audio_app_emergency_handle(p_runtime, command.emergency_active);
                 break;
 
             default:

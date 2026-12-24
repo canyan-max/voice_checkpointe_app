@@ -41,7 +41,10 @@ static void analog_input_publish(bsp_analog_input_t input, uint16_t raw, uint32_
         s_latest.input_sample_ms = now_ms;
         s_latest.input_valid     = true;
     } else {
+        const uint32_t scaled_mv = (uint32_t)raw * ANALOG_INPUT_ADC_REF_MV;
         s_latest.audio_raw       = raw;
+        s_latest.audio_mv        = (uint16_t)((scaled_mv + ANALOG_INPUT_ADC_MAX_RAW / 2U) /
+                                              ANALOG_INPUT_ADC_MAX_RAW);
         s_latest.audio_sample_ms = now_ms;
         s_latest.audio_valid     = true;
     }

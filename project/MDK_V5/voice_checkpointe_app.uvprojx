@@ -873,6 +873,11 @@
               <FilePath>..\..\02_Service\analog_input_service.c</FilePath>
             </File>
             <File>
+              <FileName>camera_audio_activity_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\02_Service\camera_audio_activity_service.c</FilePath>
+            </File>
+            <File>
               <FileName>checkpoint_config.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\02_Service\checkpoint_config.c</FilePath>
