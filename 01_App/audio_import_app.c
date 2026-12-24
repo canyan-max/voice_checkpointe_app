@@ -33,7 +33,8 @@
 #define AUDIO_IMPORT_DELETE_LIST_PATH _T("0:") BOARD_MEDIA_MP3_DELETE_PATH
 #define AUDIO_IMPORT_MP3_PREFIX_LENGTH (sizeof(AUDIO_IMPORT_MP3_PREFIX) / sizeof(TCHAR) - 1U)
 #define AUDIO_IMPORT_PATH_CAPACITY (AUDIO_IMPORT_MP3_PREFIX_LENGTH + AUDIO_IMPORT_NAME_CAPACITY)
-#define AUDIO_IMPORT_CHUNK_BYTES (1024U)
+#define AUDIO_IMPORT_CHUNK_BYTES (4096U)
+#define AUDIO_IMPORT_DELETE_LIST_MAX_BYTES (1024U)
 #define AUDIO_IMPORT_PROGRESS_MS (2000U)
 #define AUDIO_IMPORT_MAX_IDS (128U)
 #define AUDIO_IMPORT_MAX_DELETE_IDS (32U)
@@ -42,6 +43,8 @@
 
 _Static_assert(1 == FF_LFN_UNICODE, "Audio import expects FatFs UTF-16 file names");
 _Static_assert(sizeof(FSIZE_t) <= sizeof(uint32_t), "Audio import expects 32-bit file sizes");
+_Static_assert(AUDIO_IMPORT_CHUNK_BYTES >= AUDIO_IMPORT_DELETE_LIST_MAX_BYTES,
+               "The shared import buffer must fit the delete list");
 
 /* typedef --------------------------------------------------------------------------------------*/
 
@@ -88,7 +91,8 @@ static audio_import_entry_t s_ids[AUDIO_IMPORT_MAX_IDS];
 static uint32_t             s_delete_ids[AUDIO_IMPORT_MAX_DELETE_IDS];
 static TCHAR                s_source_path[AUDIO_IMPORT_PATH_CAPACITY];
 static TCHAR                s_drive[3U];
-static uint8_t              s_chunk[AUDIO_IMPORT_CHUNK_BYTES];
+/* Both sources share this buffer; SDIO reads into a word-aligned address. */
+_Alignas(uint32_t) static uint8_t s_chunk[AUDIO_IMPORT_CHUNK_BYTES];
 static uint8_t              s_title[AUDIO_IMPORT_TITLE_CAPACITY];
 static char                 s_destination[AUDIO_LIBRARY_TRACK_PATH_CAPACITY];
 static uint32_t             s_generation;
@@ -286,7 +290,7 @@ static uint8_t audio_import_delete_separator(uint8_t ch) {
 
 /* Decode the entire media command before any QSPI write. */
 static uint8_t audio_import_delete_list_parse(uint32_t size) {
-    if (0U == size || size > sizeof(s_chunk)) {
+    if (0U == size || size > AUDIO_IMPORT_DELETE_LIST_MAX_BYTES) {
         return 0U;
     }
     uint32_t pos = (size >= 3U && 0xEFU == s_chunk[0U] && 0xBBU == s_chunk[1U] &&
@@ -355,7 +359,7 @@ static void audio_import_delete_list_step(void) {
     s_file_open             = 1U;
     const FSIZE_t size      = f_size(&s_file);
     UINT          got       = 0U;
-    const FRESULT read_ret  = (0U != size && size <= sizeof(s_chunk))
+    const FRESULT read_ret  = (0U != size && size <= AUDIO_IMPORT_DELETE_LIST_MAX_BYTES)
                                   ? f_read(&s_file, s_chunk, (UINT)size, &got)
                                   : FR_INVALID_PARAMETER;
     const FRESULT close_ret = audio_import_source_close();
@@ -579,8 +583,9 @@ static void audio_import_open_destination(void) {
 
 static void audio_import_copy_step(void) {
     if (0U == s_chunk_size) {
-        const UINT expected = (s_remaining < sizeof(s_chunk)) ? (UINT)s_remaining : sizeof(s_chunk);
-        const FRESULT ret   = f_read(&s_file, s_chunk, expected, &s_chunk_size);
+        const UINT    expected = (s_remaining < sizeof(s_chunk)) ? (UINT)s_remaining
+                                                                 : sizeof(s_chunk);
+        const FRESULT ret      = f_read(&s_file, s_chunk, expected, &s_chunk_size);
         if (FR_OK != ret || expected != s_chunk_size) {
             audio_import_discard("read source file", (unsigned int)ret, 1U);
             return;
