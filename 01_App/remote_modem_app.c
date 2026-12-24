@@ -162,13 +162,12 @@ static uint8_t remote_checkpoint_available(void) {
     return (NULL != remote_io.pf_checkpoint && NULL != remote_io.pf_checkpoint_id);
 }
 
-static void remote_rx_prefix(uint8_t byte, uint8_t file_active) {
+static void remote_rx_prefix(uint8_t byte) {
     const uint8_t file_prefix = (NULL != remote_io.pf_file_receive && PROTO_FILE_MAGIC_0 == byte);
-    const uint8_t checkpoint_prefix = (0U == file_active && 0U != remote_checkpoint_available() &&
+    const uint8_t checkpoint_prefix = (0U != remote_checkpoint_available() &&
                                        (PROTO_CHECKPOINT_DISCOVERY_ID == byte ||
                                         remote_io.pf_checkpoint_id() == byte));
-    if (0U != file_prefix ||
-        (0U == file_active && (0U != remote_modbus_unit(byte) || 0U != checkpoint_prefix))) {
+    if (0U != file_prefix || 0U != remote_modbus_unit(byte) || 0U != checkpoint_prefix) {
         s_remote_rx_kind   = REMOTE_RX_PREFIX;
         s_remote_rx_prefix = byte;
     } else {
@@ -176,8 +175,9 @@ static void remote_rx_prefix(uint8_t byte, uint8_t file_active) {
     }
 }
 
-/* The first two bytes select the parser. Bytes inside a frame cannot start another protocol. */
-static void remote_rx_select(uint8_t byte, uint8_t file_active) {
+/* Select at frame boundaries so business frames can follow file frames without parsing payload
+ * bytes. */
+static void remote_rx_select(uint8_t byte) {
     const uint8_t first = s_remote_rx_prefix;
     if (NULL != remote_io.pf_file_receive && PROTO_FILE_MAGIC_0 == first &&
         PROTO_FILE_MAGIC_1 == byte) {
@@ -186,29 +186,27 @@ static void remote_rx_select(uint8_t byte, uint8_t file_active) {
         s_remote_rx_kind = REMOTE_RX_FILE;
         return;
     }
-    if (0U == file_active) {
-        if (NULL != remote_io.pf_modbus_read && 0U != remote_modbus_unit(first) &&
-            PROTO_MODBUS_READ_HOLDING == byte) {
-            s_remote_rtu_rx.data[0U] = first;
-            s_remote_rtu_rx.used     = 1U;
-            s_remote_rx_kind         = REMOTE_RX_MODBUS;
+    if (NULL != remote_io.pf_modbus_read && 0U != remote_modbus_unit(first) &&
+        PROTO_MODBUS_READ_HOLDING == byte) {
+        s_remote_rtu_rx.data[0U] = first;
+        s_remote_rtu_rx.used     = 1U;
+        s_remote_rx_kind         = REMOTE_RX_MODBUS;
+        return;
+    }
+    if (0U != remote_checkpoint_available() && PROTO_CHECKPOINT_VOICE_1 <= byte &&
+        PROTO_CHECKPOINT_FEATURES >= byte) {
+        const uint8_t id = remote_io.pf_checkpoint_id();
+        if (first == id ||
+            (PROTO_CHECKPOINT_DISCOVERY_ID == first && PROTO_CHECKPOINT_DEVICE_ID == byte)) {
+            proto_checkpoint_request_t request = {0};
+            s_remote_checkpoint_rx.device_id   = id;
+            (void)proto_checkpoint_feed(&s_remote_checkpoint_rx, first, &request);
+            s_remote_rx_kind = REMOTE_RX_CHECKPOINT;
             return;
-        }
-        if (0U != remote_checkpoint_available() && byte >= PROTO_CHECKPOINT_VOICE_1 &&
-            byte <= PROTO_CHECKPOINT_FEATURES) {
-            const uint8_t id = remote_io.pf_checkpoint_id();
-            if (first == id ||
-                (PROTO_CHECKPOINT_DISCOVERY_ID == first && PROTO_CHECKPOINT_DEVICE_ID == byte)) {
-                proto_checkpoint_request_t request = {0};
-                s_remote_checkpoint_rx.device_id   = id;
-                (void)proto_checkpoint_feed(&s_remote_checkpoint_rx, first, &request);
-                s_remote_rx_kind = REMOTE_RX_CHECKPOINT;
-                return;
-            }
         }
     }
     /* A rejected prefix may be followed directly by the next frame's first byte. */
-    remote_rx_prefix(byte, file_active);
+    remote_rx_prefix(byte);
 }
 
 static platform_err_t
@@ -233,15 +231,14 @@ static void remote_data_receive(const uint8_t *p_data, uint16_t size, uint32_t n
     }
     s_remote_last_rx_ms = now_ms;
 
-    uint8_t file_active = remote_file_active();
     for (uint16_t i = 0U; i < size; ++i) {
         const uint8_t byte = p_data[i];
         if (REMOTE_RX_IDLE == s_remote_rx_kind) {
-            remote_rx_prefix(byte, file_active);
+            remote_rx_prefix(byte);
             continue;
         }
         if (REMOTE_RX_PREFIX == s_remote_rx_kind) {
-            remote_rx_select(byte, file_active);
+            remote_rx_select(byte);
         }
 
         switch (s_remote_rx_kind) {
@@ -249,12 +246,11 @@ static void remote_data_receive(const uint8_t *p_data, uint16_t size, uint32_t n
                 proto_file_frame_t frame = {0};
                 if (0U != proto_file_rx_feed(&s_remote_file_rx, byte, &frame)) {
                     remote_io.pf_file_receive(&frame);
-                    file_active      = remote_file_active();
                     s_remote_rx_kind = REMOTE_RX_IDLE;
                 } else if (s_remote_file_rx.used <= 1U) {
                     s_remote_rx_kind = REMOTE_RX_IDLE;
                     if (1U == s_remote_file_rx.used) {
-                        remote_rx_prefix(byte, file_active);
+                        remote_rx_prefix(byte);
                     }
                     s_remote_file_rx.used = 0U;
                 }

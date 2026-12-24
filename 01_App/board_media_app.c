@@ -48,6 +48,7 @@ typedef enum BOARD_MEDIA_FEEDBACK_T {
     BOARD_MEDIA_FEEDBACK_IMPORT_STARTED,
     BOARD_MEDIA_FEEDBACK_IMPORT_DONE,
     BOARD_MEDIA_FEEDBACK_IMPORT_FAILED,
+    BOARD_MEDIA_FEEDBACK_CANCELED,
 } board_media_feedback_t;
 
 typedef enum BOARD_MEDIA_REBOOT_T {
@@ -316,6 +317,10 @@ static void board_media_feedback_poll(board_media_menu_t *p_menu, uint32_t now_m
     static const uint8_t s_failed_gbk[] = {
         0xC9U, 0xFDU, 0xBCU, 0xB6U, 0xCAU, 0xA7U, 0xB0U, 0xDCU, 0xA1U, 0xA3U,
     };
+    /* 已退出选择。 */
+    static const uint8_t s_canceled_gbk[] = {
+        0xD2U, 0xD1U, 0xCDU, 0xCBU, 0xB3U, 0xF6U, 0xD1U, 0xA1U, 0xD4U, 0xF1U, 0xA1U, 0xA3U,
+    };
     /* 开始导入资料，请勿拔出。 */
     static const uint8_t s_import_started_gbk[] = {0xBFU, 0xAAU, 0xCAU, 0xBCU, 0xB5U, 0xBCU,
                                                    0xC8U, 0xEBU, 0xD7U, 0xCAU, 0xC1U, 0xCFU,
@@ -476,6 +481,10 @@ static void board_media_feedback_poll(board_media_menu_t *p_menu, uint32_t now_m
         case BOARD_MEDIA_FEEDBACK_IMPORT_FAILED:
             p_text = s_import_failed_gbk;
             size   = sizeof(s_import_failed_gbk);
+            break;
+        case BOARD_MEDIA_FEEDBACK_CANCELED:
+            p_text = s_canceled_gbk;
+            size   = sizeof(s_canceled_gbk);
             break;
         default:
             break;
@@ -762,9 +771,8 @@ uint8_t board_media_app_handle_key(uint8_t button_index, button_event_t event, u
     } else if (BUTTON_EVENT_LONG_PRESS == event) {
         p_menu->pressed_mask &= (uint8_t)~button_mask;
         if (0U != sw4) {
-            p_menu->state    = BOARD_MEDIA_MENU_IDLE;
-            p_menu->feedback = BOARD_MEDIA_FEEDBACK_NONE;
-            board_media_audio_release_if_idle(p_menu);
+            p_menu->state = BOARD_MEDIA_MENU_IDLE;
+            board_media_feedback_set(p_menu, BOARD_MEDIA_FEEDBACK_CANCELED, now_ms);
             plat_log_i("%s selection canceled", board_media_operation_name(p_menu->select_import));
         }
     } else if (BUTTON_EVENT_DOUBLE_CLICK == event) {
