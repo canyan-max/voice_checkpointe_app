@@ -104,12 +104,14 @@ static QueueHandle_t p_file_queue;
 static wifi_app_config_request_t s_config_request;
 static bool                      s_config_accepting;
 static bool                      s_config_queued;
-static wifi_link_apcfg_t         s_read_config;
+static wifi_link_info_t          s_read_config;
 static platform_err_t            s_config_read_result = PLATFORM_ERR_HW;
 static TickType_t                s_config_start_ticks;
 
 _Static_assert(WIFI_LINK_SSID_MAX == PROTO_CONFIG_SSID_MAX, "CFG SSID limit mismatch");
 _Static_assert(WIFI_LINK_PASSWORD_MAX == PROTO_CONFIG_PASSWORD_MAX, "CFG password limit mismatch");
+_Static_assert(WIFI_LINK_VERSION_MAX == PROTO_CONFIG_WIFI_VERSION_MAX,
+               "CFG version limit mismatch");
 _Static_assert(PROTO_FILE_MAX_FRAME <= PROTO_WIFI_LINK_PAYLOAD_MAX,
                "A complete file frame must fit in one Wi-Fi frame");
 
@@ -223,7 +225,7 @@ static void wifi_app_config_poll(TickType_t now, TickType_t *p_wait_ticks, wifi_
             wifi_link_service_config_pending(&s_link)) {
             s_config_read_result = PLATFORM_ERR_BUSY;
         } else if (s_link.apcfg_valid && !s_link.config_sync_lost) {
-            s_read_config        = s_link.apcfg;
+            s_read_config        = s_link.info;
             s_config_read_result = PLATFORM_ERR_OK;
         } else {
             s_config_read_result = PLATFORM_ERR_HW;
@@ -364,6 +366,8 @@ static wifi_app_state_t wifi_app_state(TickType_t ready_elapsed) {
     }
     switch (s_link.probe) {
         case WIFI_LINK_PROBE_PASSED:
+        case WIFI_LINK_PROBE_VERSION_IDLE:
+        case WIFI_LINK_PROBE_VERSION_PENDING:
             return WIFI_APP_PASSED;
         case WIFI_LINK_PROBE_REJECTED:
             return WIFI_APP_ESP_ERROR;
@@ -442,7 +446,8 @@ static void wifi_app_task(void *p_arg) {
             xTaskGetTickCount() - last_rx_ticks >= pdMS_TO_TICKS(WIFI_APP_FRAME_TIMEOUT_MS)) {
             wifi_link_service_frame_timeout(&s_link);
         }
-        if (s_link.ready && WIFI_LINK_PROBE_IDLE == s_link.probe) {
+        if (s_link.ready && (WIFI_LINK_PROBE_IDLE == s_link.probe ||
+                             WIFI_LINK_PROBE_VERSION_IDLE == s_link.probe)) {
             g_wifi_app_debug.last_io_ret = wifi_link_service_probe(&s_link);
             reply_start_ticks            = xTaskGetTickCount();
         }
@@ -459,7 +464,8 @@ static void wifi_app_task(void *p_arg) {
         TickType_t wait_ticks = portMAX_DELAY;
         if (WIFI_APP_WAIT_READY == state) {
             wait_ticks = pdMS_TO_TICKS(WIFI_APP_READY_TIMEOUT_MS) - ready_elapsed;
-        } else if (WIFI_APP_WAIT_REPLY == state) {
+        } else if (WIFI_APP_WAIT_REPLY == state ||
+                   WIFI_LINK_PROBE_VERSION_PENDING == s_link.probe) {
             wait_ticks = pdMS_TO_TICKS(WIFI_APP_REPLY_TIMEOUT_MS) - reply_elapsed;
         }
         if (wifi_link_service_frame_pending(&s_link)) {
@@ -540,7 +546,7 @@ platform_err_t wifi_app_factory_reset_request(void) {
     return wifi_app_config_submit(&request);
 }
 
-platform_err_t wifi_app_config_get(wifi_link_apcfg_t *p_config) {
+platform_err_t wifi_app_config_get(wifi_link_info_t *p_config) {
     if (NULL == p_config) {
         return PLATFORM_ERR_PARAM;
     }

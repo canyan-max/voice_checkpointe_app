@@ -24,6 +24,7 @@ extern "C" {
 /* define ---------------------------------------------------------------------------------------*/
 #define WIFI_LINK_SSID_MAX     (32U)
 #define WIFI_LINK_PASSWORD_MAX (63U)
+#define WIFI_LINK_VERSION_MAX (31U)
 #define WIFI_LINK_CONTROL_LINE_MAX \
     (sizeof("+APCFG:\"\",\"\"") - 1U + WIFI_LINK_SSID_MAX + WIFI_LINK_PASSWORD_MAX)
 
@@ -35,6 +36,8 @@ typedef enum WIFI_LINK_PROBE_T {
     WIFI_LINK_PROBE_REJECTED  = 3U,
     WIFI_LINK_PROBE_TX_FAILED = 4U,
     WIFI_LINK_PROBE_TIMEOUT   = 5U,
+    WIFI_LINK_PROBE_VERSION_IDLE,
+    WIFI_LINK_PROBE_VERSION_PENDING,
 } wifi_link_probe_t;
 
 typedef enum WIFI_LINK_CONFIG_STATUS_T {
@@ -52,6 +55,11 @@ typedef struct WIFI_LINK_APCFG_T {
     char ssid[WIFI_LINK_SSID_MAX + 1U];
     char password[WIFI_LINK_PASSWORD_MAX + 1U];
 } wifi_link_apcfg_t;
+
+typedef struct WIFI_LINK_INFO_T {
+    wifi_link_apcfg_t apcfg;
+    char version[WIFI_LINK_VERSION_MAX + 1U]; /* Empty until the optional read succeeds. */
+} wifi_link_info_t;
 
 typedef void (*wifi_link_business_fn_t)(const uint8_t *p_data, size_t size);
 typedef void (*wifi_link_reset_fn_t)(void);
@@ -73,7 +81,7 @@ typedef struct WIFI_LINK_SERVICE_T {
     bool                       apcfg_valid;
     bool                       config_sync_lost; /* An unconfirmed reply must not ACK a retry. */
     /* Publish only after OK; credentials remain in RAM owned by the link task. */
-    wifi_link_apcfg_t    apcfg;
+    wifi_link_info_t     info;
     wifi_link_apcfg_t    pending_apcfg;
     proto_wifi_link_rx_t rx;
     uint8_t              tx_frame[PROTO_WIFI_LINK_FRAME_MAX];

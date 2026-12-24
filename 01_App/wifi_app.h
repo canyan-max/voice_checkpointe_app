@@ -39,7 +39,7 @@ platform_err_t wifi_app_file_send(uint32_t              connection,
 platform_err_t wifi_app_config_set_request(const char *p_ssid, const char *p_password);
 platform_err_t wifi_app_factory_reset_request(void);
 /* Read the confirmed ESP settings without sending AT commands. */
-platform_err_t wifi_app_config_get(wifi_link_apcfg_t *p_config);
+platform_err_t wifi_app_config_get(wifi_link_info_t *p_config);
 
 #ifdef __cplusplus
 }

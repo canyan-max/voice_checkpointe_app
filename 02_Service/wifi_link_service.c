@@ -37,6 +37,7 @@ static const char    s_apcfg[]            = "+APCFG:\"";
 static const char    s_ok[]               = "OK";
 static const uint8_t s_query[]            = "AT+APCFG?\r\n";
 static const uint8_t s_factory_reset[]    = "AT+RESET\r\n";
+static const uint8_t s_version_query[]    = "AT+VER?\r\n";
 
 /* private functions ----------------------------------------------------------------------------*/
 static bool
@@ -102,6 +103,36 @@ static size_t wifi_link_credential_size(const char *p_text, size_t max, bool pas
     return 0U;
 }
 
+static bool
+wifi_link_handle_version(wifi_link_service_t *p_link, const uint8_t *p_data, size_t size) {
+    static const char s_prefix[]  = "+VER:";
+    static const char s_suffix[]  = "\r\nOK\r\n";
+    const size_t      prefix_size = sizeof(s_prefix) - 1U;
+    const size_t      suffix_size = sizeof(s_suffix) - 1U;
+    if (size < prefix_size || 0 != memcmp(p_data, s_prefix, prefix_size)) {
+        return false;
+    }
+    /* Consume late and malformed version frames too: their OK is not a config ACK. */
+    if (WIFI_LINK_PROBE_VERSION_PENDING != p_link->probe || size <= prefix_size + suffix_size) {
+        return true;
+    }
+    const size_t version_size = size - prefix_size - suffix_size;
+    if (version_size > WIFI_LINK_VERSION_MAX ||
+        0 != memcmp(&p_data[size - suffix_size], s_suffix, suffix_size)) {
+        return true;
+    }
+    for (size_t i = 0U; i < version_size; ++i) {
+        const uint8_t byte = p_data[prefix_size + i];
+        if (byte < 0x20U || byte > 0x7EU) {
+            return true;
+        }
+    }
+    memcpy(p_link->info.version, &p_data[prefix_size], version_size);
+    p_link->info.version[version_size] = '\0';
+    p_link->probe                      = WIFI_LINK_PROBE_PASSED;
+    return true;
+}
+
 static void wifi_link_check_line(wifi_link_service_t *p_link) {
     if (wifi_link_matches(p_link, s_ready, sizeof(s_ready) - 1U, true)) {
         wifi_link_reset_business(p_link);
@@ -112,6 +143,7 @@ static void wifi_link_check_line(wifi_link_service_t *p_link) {
         p_link->apcfg_seen       = false;
         p_link->apcfg_valid      = false;
         p_link->config_sync_lost = false;
+        p_link->info.version[0U] = '\0';
         if (WIFI_LINK_CONFIG_WAIT_READY == p_link->config_status) {
             p_link->config_status = WIFI_LINK_CONFIG_APPLIED;
         } else if (WIFI_LINK_CONFIG_WAIT_REPLY == p_link->config_status) {
@@ -137,8 +169,10 @@ static void wifi_link_check_line(wifi_link_service_t *p_link) {
         p_link->ready       = false;
         p_link->connected   = false;
         p_link->apcfg_valid = false;
+        p_link->info.version[0U] = '\0';
         ++p_link->esp_error_count;
-        if (WIFI_LINK_PROBE_PENDING == p_link->probe) {
+        if (WIFI_LINK_PROBE_PENDING == p_link->probe ||
+            WIFI_LINK_PROBE_VERSION_PENDING == p_link->probe) {
             p_link->probe = WIFI_LINK_PROBE_REJECTED;
         }
         if (wifi_link_service_config_pending(p_link)) {
@@ -151,19 +185,25 @@ static void wifi_link_check_line(wifi_link_service_t *p_link) {
             p_link->ready         = false;
             p_link->connected     = false;
             p_link->apcfg_valid   = false;
+            p_link->info.version[0U] = '\0';
             wifi_link_reset_business(p_link);
             wifi_link_log_session(p_link, false);
         } else if (wifi_link_matches(p_link, s_query_error, sizeof(s_query_error) - 1U, false)) {
             p_link->config_status = WIFI_LINK_CONFIG_REJECTED;
             ++p_link->esp_error_count;
         }
+    } else if (WIFI_LINK_PROBE_VERSION_PENDING == p_link->probe) {
+        if (wifi_link_matches(p_link, s_query_error, sizeof(s_query_error) - 1U, false) ||
+            wifi_link_matches(p_link, "ERROR", sizeof("ERROR") - 1U, true)) {
+            p_link->probe = WIFI_LINK_PROBE_PASSED;
+        }
     } else if (WIFI_LINK_PROBE_PENDING == p_link->probe) {
         if (wifi_link_matches(p_link, s_apcfg, sizeof(s_apcfg) - 1U, false)) {
             p_link->apcfg_seen = wifi_link_parse_apcfg(p_link);
         } else if (p_link->apcfg_seen && wifi_link_matches(p_link, s_ok, sizeof(s_ok) - 1U, true)) {
-            p_link->apcfg       = p_link->pending_apcfg;
+            p_link->info.apcfg  = p_link->pending_apcfg;
             p_link->apcfg_valid = true;
-            p_link->probe       = WIFI_LINK_PROBE_PASSED;
+            p_link->probe       = WIFI_LINK_PROBE_VERSION_IDLE;
         } else if (wifi_link_matches(p_link, s_query_error, sizeof(s_query_error) - 1U, false)) {
             ++p_link->esp_error_count;
             p_link->probe = WIFI_LINK_PROBE_REJECTED;
@@ -186,6 +226,9 @@ static void wifi_link_feed_control(wifi_link_service_t *p_link, uint8_t byte) {
 static void wifi_link_on_frame(void *p_context, uint8_t type, const uint8_t *p_data, size_t size) {
     wifi_link_service_t *p_link = p_context;
     if (PROTO_WIFI_LINK_CONTROL == type) {
+        if (wifi_link_handle_version(p_link, p_data, size)) {
+            return;
+        }
         for (size_t i = 0U; i < size; ++i) {
             wifi_link_feed_control(p_link, p_data[i]);
         }
@@ -261,15 +304,23 @@ platform_err_t wifi_link_service_probe(wifi_link_service_t *p_link) {
     if (NULL == p_link) {
         return PLATFORM_ERR_PARAM;
     }
-    if (!p_link->ready || WIFI_LINK_PROBE_IDLE != p_link->probe ||
+    const bool query_version = WIFI_LINK_PROBE_VERSION_IDLE == p_link->probe;
+    if (!p_link->ready || (WIFI_LINK_PROBE_IDLE != p_link->probe && !query_version) ||
         wifi_link_service_config_pending(p_link)) {
         return PLATFORM_ERR_BUSY;
     }
 
-    const platform_err_t ret = wifi_link_send_frame(p_link, PROTO_WIFI_LINK_CONTROL, s_query,
-                                                    sizeof(s_query) - 1U,
-                                                    WIFI_LINK_SEND_TIMEOUT_MS);
-    p_link->probe = (PLATFORM_ERR_OK == ret) ? WIFI_LINK_PROBE_PENDING : WIFI_LINK_PROBE_TX_FAILED;
+    const uint8_t       *p_query = query_version ? s_version_query : s_query;
+    const size_t         size = query_version ? sizeof(s_version_query) - 1U : sizeof(s_query) - 1U;
+    const platform_err_t ret  = wifi_link_send_frame(p_link, PROTO_WIFI_LINK_CONTROL, p_query, size,
+                                                     WIFI_LINK_SEND_TIMEOUT_MS);
+    if (query_version) {
+        p_link->probe = (PLATFORM_ERR_OK == ret) ? WIFI_LINK_PROBE_VERSION_PENDING
+                                                 : WIFI_LINK_PROBE_PASSED;
+    } else {
+        p_link->probe = (PLATFORM_ERR_OK == ret) ? WIFI_LINK_PROBE_PENDING
+                                                 : WIFI_LINK_PROBE_TX_FAILED;
+    }
     return ret;
 }
 
@@ -308,8 +359,13 @@ wifi_link_service_send_log(wifi_link_service_t *p_link, const uint8_t *p_data, u
 }
 
 void wifi_link_service_probe_timeout(wifi_link_service_t *p_link) {
-    if (NULL != p_link && WIFI_LINK_PROBE_PENDING == p_link->probe) {
+    if (NULL == p_link) {
+        return;
+    }
+    if (WIFI_LINK_PROBE_PENDING == p_link->probe) {
         p_link->probe = WIFI_LINK_PROBE_TIMEOUT;
+    } else if (WIFI_LINK_PROBE_VERSION_PENDING == p_link->probe) {
+        p_link->probe = WIFI_LINK_PROBE_PASSED;
     }
 }
 

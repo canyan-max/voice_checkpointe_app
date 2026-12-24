@@ -8,7 +8,7 @@
 | --- | --- |
 | `CFG:4G,READ,CONFIG` | 读取 RAM 缓存中的注册 ID、服务器地址和端口 |
 | `CFG:4G,READ,IDENTITY` | 读取 RAM 缓存中的 IMEI、ICCID、IMSI 和信号质量 CSQ |
-| `CFG:WIFI,READ,CONFIG` | 读取 RAM 缓存中的热点名称和密码 |
+| `CFG:WIFI,READ,CONFIG` | 读取 RAM 缓存中的热点名称、密码和 ESP 固件版本 |
 | `CFG:WIFI,SET,{"ssid":"VoiceBox","password":"MyPass2026"}` | 一起替换热点名称和密码，由 ESP 保存到 NVS 后重启 |
 | `CFG:WIFI,FACTORY_RESET` | 删除 ESP 的自定义热点配置，重启后使用默认名称和密码 |
 | `CFG:4G,SET,{"access_id":"0123456789ABCDEF"}` | 配置 4G 注册 ID，使用默认 TCP 服务器 |
@@ -40,10 +40,14 @@ Wi-Fi 密码和完整的 4G 标识符在原请求口返回，不写日志。TCP 
 ```text
 CFG:4G,DATA,CONFIG,{"access_id":"0123456789ABCDEF","host":"62195.cnsh.iot-tcp.com","port":15000}
 CFG:4G,DATA,IDENTITY,{"imei":"862538061285488","iccid":"89861123214091467470","imsi":"460113988324842","csq":"18,99"}
-CFG:WIFI,DATA,CONFIG,{"ssid":"VoiceBox","password":"MyPass2026"}
+CFG:WIFI,DATA,CONFIG,{"ssid":"VoiceBox","password":"MyPass2026","version":"V1.1"}
 ```
 
 回包结尾仍是实际 CR LF。JSON 字符串中的反斜杠会转义；客户端按键名取值，忽略以后新增的字段。
+
+ESP 上电或重启后，AT32 读到热点配置就会在后台查询一次固件版本。`version` 是只读字段，
+取自 ESP 实际回包，可对照 TCP `8082` 的 OTA 页面。版本还未读到、旧固件不支持或查询超时时，
+热点名称和密码照常返回，`version` 为 `""`。
 
 从 TCP 下发热点设置或恢复出厂时，AT32 先发送 `CFG:ACCEPTED`，再发配置命令给 ESP。
 Wi-Fi 配置成功后，热点及现有 TCP 连接会短暂断开。用更新后的热点重新连接并读回配置，

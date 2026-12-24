@@ -284,6 +284,7 @@ uint16_t proto_config_encode_read(const proto_config_request_t *p_config,
                                   uint16_t                      capacity) {
     static const char s_wifi_prefix[]   = "CFG:WIFI,DATA,CONFIG,{\"ssid\":\"";
     static const char s_wifi_password[] = "\",\"password\":\"";
+    static const char s_wifi_version[]  = "\",\"version\":\"";
     static const char s_object_end[]    = "\"}\r\n";
     static const char s_modem_prefix[]  = "CFG:4G,DATA,CONFIG,{\"access_id\":\"";
     static const char s_modem_host[]    = "\",\"host\":\"";
@@ -303,6 +304,8 @@ uint16_t proto_config_encode_read(const proto_config_request_t *p_config,
             0U == config_put_string(&writer, p_wifi->ssid, sizeof(p_wifi->ssid)) ||
             0U == config_put(&writer, s_wifi_password, sizeof(s_wifi_password) - 1U) ||
             0U == config_put_string(&writer, p_wifi->password, sizeof(p_wifi->password)) ||
+            0U == config_put(&writer, s_wifi_version, sizeof(s_wifi_version) - 1U) ||
+            0U == config_put_string(&writer, p_wifi->version, sizeof(p_wifi->version)) ||
             0U == config_put(&writer, s_object_end, sizeof(s_object_end) - 1U)) {
             return 0U;
         }

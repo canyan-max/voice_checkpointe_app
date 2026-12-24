@@ -169,11 +169,12 @@ static platform_err_t comm_wifi_config_get(proto_config_wifi_t *p_config) {
     if (NULL == p_config) {
         return PLATFORM_ERR_PARAM;
     }
-    wifi_link_apcfg_t    config = {0};
+    wifi_link_info_t     config = {0};
     const platform_err_t ret    = wifi_app_config_get(&config);
     if (PLATFORM_ERR_OK == ret) {
-        memcpy(p_config->ssid, config.ssid, sizeof(config.ssid));
-        memcpy(p_config->password, config.password, sizeof(config.password));
+        memcpy(p_config->ssid, config.apcfg.ssid, sizeof(config.apcfg.ssid));
+        memcpy(p_config->password, config.apcfg.password, sizeof(config.apcfg.password));
+        memcpy(p_config->version, config.version, sizeof(config.version));
     }
     return ret;
 }

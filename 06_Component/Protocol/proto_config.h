@@ -28,6 +28,7 @@ extern "C" {
 #define PROTO_CONFIG_HOST_MAX (128U)
 #define PROTO_CONFIG_SSID_MAX (32U)
 #define PROTO_CONFIG_PASSWORD_MAX (63U)
+#define PROTO_CONFIG_WIFI_VERSION_MAX (31U)
 
 /* typedef --------------------------------------------------------------------------------------*/
 typedef enum PROTO_CONFIG_RESULT_T {
@@ -66,6 +67,7 @@ typedef enum PROTO_CONFIG_COMMAND_T {
 typedef struct PROTO_CONFIG_WIFI_T {
     char ssid[PROTO_CONFIG_SSID_MAX + 1U];
     char password[PROTO_CONFIG_PASSWORD_MAX + 1U];
+    char version[PROTO_CONFIG_WIFI_VERSION_MAX + 1U]; /* Read-only. */
 } proto_config_wifi_t;
 
 typedef struct PROTO_CONFIG_MODEM_T {
