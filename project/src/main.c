@@ -27,6 +27,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "at32f435_437_wk_config.h"
 #include "wk_adc.h"
+#include "wk_ertc.h"
 #include "wk_exint.h"
 #include "wk_i2c.h"
 #include "wk_i2s.h"
@@ -45,6 +46,7 @@
 
 /* private includes ----------------------------------------------------------*/
 /* add user code begin private includes */
+#include "plat_rtc.h"
 
 /* add user code end private includes */
 
@@ -62,6 +64,8 @@
 /* add user code begin private macro */
 /* Keep the generated main call on the Boot-aware clock sequence after regeneration. */
 #define wk_system_clock_config() app_system_clock_config()
+/* Keep the generated call site without resetting the retained calendar. */
+#define wk_ertc_init() plat_rtc_init()
 /* add user code end private macro */
 
 /* private variables ---------------------------------------------------------*/
@@ -94,19 +98,6 @@ static void app_system_clock_config(void) {
   /* set the flash clock divider */
   flash_clock_divider_set(FLASH_CLOCK_DIV_2);
 
-  /* enable battery powered domain access */
-  pwc_battery_powered_domain_access(TRUE);
-
-  /* check lext enabled or not */
-  if(crm_flag_get(CRM_LEXT_STABLE_FLAG) == RESET)
-  {
-    crm_clock_source_enable(CRM_CLOCK_SOURCE_LEXT, TRUE);
-    while(crm_flag_get(CRM_LEXT_STABLE_FLAG) == RESET)
-    {
-    }
-  }
-  /* disable battery powered domain access */
-  pwc_battery_powered_domain_access(FALSE);
   /* disable pwc periph clock */
   crm_periph_clock_enable(CRM_PWC_PERIPH_CLOCK, FALSE);
 
@@ -319,8 +310,15 @@ int main(void)
                         DMA1_CHANNEL5_BUFFER_SIZE);
   dma_channel_enable(DMA1_CHANNEL5, TRUE);
 
+  /* init ertc function. */
+  wk_ertc_init();
+
   /* add user code begin 2 */
   /* add user code end 2 */
+
+  /* add user code begin 2_1 */
+
+  /* add user code end 2_1 */
 
   /* init freertos function. */
   wk_freertos_init();

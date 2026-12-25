@@ -394,6 +394,11 @@
               <FilePath>..\..\libraries\drivers\src\at32f435_437_tmr.c</FilePath>
             </File>
             <File>
+              <FileName>at32f435_437_ertc.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\libraries\drivers\src\at32f435_437_ertc.c</FilePath>
+            </File>
+            <File>
               <FileName>at32f435_437_gpio.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\libraries\drivers\src\at32f435_437_gpio.c</FilePath>
@@ -712,6 +717,11 @@
               <FileType>1</FileType>
               <FilePath>..\src\wk_exint.c</FilePath>
             </File>
+            <File>
+              <FileName>wk_ertc.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\src\wk_ertc.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -853,6 +863,11 @@
           <GroupName>02_Service</GroupName>
           <Files>
             <File>
+              <FileName>rtc_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\02_Service\rtc_service.c</FilePath>
+            </File>
+            <File>
               <FileName>comm_protocol_service.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\02_Service\comm_protocol_service.c</FilePath>
@@ -967,6 +982,11 @@
         <Group>
           <GroupName>03_Platform/bsp</GroupName>
           <Files>
+            <File>
+              <FileName>bsp_rtc.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\03_Platform\bsp\bsp_rtc.c</FilePath>
+            </File>
             <File>
               <FileName>bsp_wifi_link.c</FileName>
               <FileType>1</FileType>
@@ -1138,6 +1158,11 @@
           <GroupName>03_Platform/mcu_interface</GroupName>
           <Files>
             <File>
+              <FileName>plat_rtc.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\03_Platform\mcu_interface\plat_rtc.h</FilePath>
+            </File>
+            <File>
               <FileName>plat_adc.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\..\03_Platform\mcu_interface\plat_adc.h</FilePath>
@@ -1192,6 +1217,11 @@
         <Group>
           <GroupName>04_Implmcu_at32</GroupName>
           <Files>
+            <File>
+              <FileName>at32f435_rtc.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\04_Impl\mcu_at32\at32f435_rtc.c</FilePath>
+            </File>
             <File>
               <FileName>at32f435_adc.c</FileName>
               <FileType>1</FileType>

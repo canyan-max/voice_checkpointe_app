@@ -70,6 +70,7 @@ void USART1_IRQHandler(void);
 void USART2_IRQHandler(void);
 void USART3_IRQHandler(void);
 void EXINT15_10_IRQHandler(void);
+void ERTCAlarm_IRQHandler(void);
 void UART4_IRQHandler(void);
 void UART5_IRQHandler(void);
 void DMA1_Channel1_IRQHandler(void);

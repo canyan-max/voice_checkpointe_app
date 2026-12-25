@@ -101,8 +101,9 @@ static void startup_comm_start(void) {
     const comm_app_io_t master_io = {
         .pf_init = bsp_rs485_master_init,
         .pf_receive = bsp_rs485_master_poll,
-        .pf_send = bsp_rs485_master_send,
-        .pf_get_rx_progress = bsp_rs485_master_get_rx_progress
+        .pf_get_rx_progress = bsp_rs485_master_get_rx_progress,
+        .pf_send_start = bsp_rs485_master_send_it,
+        .pf_send_abort = bsp_rs485_master_send_it_abort
     };
     const platform_err_t master_ret = comm_app_master_init(&master_io);
     if (PLATFORM_ERR_OK != master_ret) {
@@ -111,8 +112,9 @@ static void startup_comm_start(void) {
     const comm_app_io_t comm_io = {
         .pf_init = bsp_rs485_init,
         .pf_receive = bsp_rs485_poll,
-        .pf_send = bsp_rs485_send,
-        .pf_get_rx_progress = bsp_rs485_get_rx_progress
+        .pf_get_rx_progress = bsp_rs485_get_rx_progress,
+        .pf_send_start = bsp_rs485_send_it,
+        .pf_send_abort = bsp_rs485_send_it_abort
     };
     const platform_err_t comm_ret = checkpoint_runtime_comm_start(&comm_io);
     if (PLATFORM_ERR_OK != comm_ret) {

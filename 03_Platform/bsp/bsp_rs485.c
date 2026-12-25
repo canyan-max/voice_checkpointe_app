@@ -15,6 +15,7 @@ typedef struct BSP_RS485_PORT_T {
     volatile uint32_t error_sequence;
     uint32_t          error_handled;
     uint8_t           initialized;
+    bsp_rs485_tx_done_fn_t volatile pf_tx_done;
 } bsp_rs485_port_t;
 
 static bsp_rs485_port_t s_slave_port  = {.uart      = BOARD_UART_RS485,
@@ -101,26 +102,60 @@ static platform_err_t bsp_rs485_port_poll(bsp_rs485_port_t *p_port,
     return ret;
 }
 
-static platform_err_t bsp_rs485_port_send(const bsp_rs485_port_t *p_port,
-                                          const uint8_t          *p_data,
-                                          uint16_t                size,
-                                          uint32_t                timeout_ms) {
-    platform_err_t ret;
-    platform_err_t direction_ret;
+static void bsp_rs485_tx_done(plat_uart_id_t id) {
+    bsp_rs485_port_t *p_port = NULL;
+    if (s_slave_port.uart == id) {
+        p_port = &s_slave_port;
+    } else if (s_master_port.uart == id) {
+        p_port = &s_master_port;
+    } else {
+        return;
+    }
+    const platform_err_t         ret     = plat_gpio_write(p_port->direction, PLAT_GPIO_RESET);
+    const bsp_rs485_tx_done_fn_t pf_done = p_port->pf_tx_done;
+    p_port->pf_tx_done                   = NULL;
+    if (NULL != pf_done) {
+        pf_done(ret);
+    }
+}
 
-    if ((NULL == p_data) || (0U == size) || (0U == timeout_ms)) {
+static platform_err_t bsp_rs485_port_send_it(bsp_rs485_port_t      *p_port,
+                                             const uint8_t         *p_data,
+                                             uint16_t               size,
+                                             bsp_rs485_tx_done_fn_t pf_done) {
+    if (NULL == p_data || 0U == size || NULL == pf_done) {
         return PLATFORM_ERR_PARAM;
     }
     if (0U == p_port->initialized) {
         return PLATFORM_ERR_HW;
     }
-    ret = plat_gpio_write(p_port->direction, PLAT_GPIO_SET);
+    if (NULL != p_port->pf_tx_done) {
+        return PLATFORM_ERR_BUSY;
+    }
+
+    platform_err_t ret = plat_gpio_write(p_port->direction, PLAT_GPIO_SET);
     if (PLATFORM_ERR_OK != ret) {
         return ret;
     }
-    ret           = plat_uart_send(p_port->uart, p_data, size, timeout_ms);
-    direction_ret = plat_gpio_write(p_port->direction, PLAT_GPIO_RESET);
-    return (PLATFORM_ERR_OK == direction_ret) ? ret : direction_ret;
+    p_port->pf_tx_done = pf_done;
+    ret                = plat_uart_send_it(p_port->uart, p_data, size, bsp_rs485_tx_done);
+    if (PLATFORM_ERR_OK != ret) {
+        p_port->pf_tx_done                 = NULL;
+        const platform_err_t direction_ret = plat_gpio_write(p_port->direction, PLAT_GPIO_RESET);
+        if (PLATFORM_ERR_OK != direction_ret) {
+            return direction_ret;
+        }
+    }
+    return ret;
+}
+
+static platform_err_t bsp_rs485_port_send_it_abort(bsp_rs485_port_t *p_port) {
+    const platform_err_t ret = plat_uart_send_it_abort(p_port->uart);
+    if (PLATFORM_ERR_OK != ret) {
+        return ret;
+    }
+    p_port->pf_tx_done = NULL;
+    return plat_gpio_write(p_port->direction, PLAT_GPIO_RESET);
 }
 
 platform_err_t bsp_rs485_init(void) {
@@ -135,8 +170,13 @@ platform_err_t bsp_rs485_get_rx_progress(uint16_t *p_progress) {
     return plat_uart_get_rx_progress(s_slave_port.uart, p_progress);
 }
 
-platform_err_t bsp_rs485_send(const uint8_t *p_data, uint16_t size, uint32_t timeout_ms) {
-    return bsp_rs485_port_send(&s_slave_port, p_data, size, timeout_ms);
+platform_err_t
+bsp_rs485_send_it(const uint8_t *p_data, uint16_t size, bsp_rs485_tx_done_fn_t pf_done) {
+    return bsp_rs485_port_send_it(&s_slave_port, p_data, size, pf_done);
+}
+
+platform_err_t bsp_rs485_send_it_abort(void) {
+    return bsp_rs485_port_send_it_abort(&s_slave_port);
 }
 
 platform_err_t bsp_rs485_master_init(void) {
@@ -169,6 +209,11 @@ platform_err_t bsp_rs485_master_get_rx_progress(uint16_t *p_progress) {
     return plat_uart_get_rx_progress(s_master_port.uart, p_progress);
 }
 
-platform_err_t bsp_rs485_master_send(const uint8_t *p_data, uint16_t size, uint32_t timeout_ms) {
-    return bsp_rs485_port_send(&s_master_port, p_data, size, timeout_ms);
+platform_err_t
+bsp_rs485_master_send_it(const uint8_t *p_data, uint16_t size, bsp_rs485_tx_done_fn_t pf_done) {
+    return bsp_rs485_port_send_it(&s_master_port, p_data, size, pf_done);
+}
+
+platform_err_t bsp_rs485_master_send_it_abort(void) {
+    return bsp_rs485_port_send_it_abort(&s_master_port);
 }

@@ -48,6 +48,9 @@ platform_err_t checkpoint_runtime_pir_init(uint32_t (*pf_edge_count)(void));
 /* Called only by the board poll task. */
 void checkpoint_runtime_pir_poll(uint32_t now_ms);
 
+/* Copy an existing TTS item into the player queue without waiting. */
+platform_err_t checkpoint_runtime_play_rtc_item(uint32_t id);
+
 #ifdef __cplusplus
 }
 #endif // end of __cplusplus

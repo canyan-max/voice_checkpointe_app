@@ -75,8 +75,11 @@ typedef struct AUDIO_PLAYBACK_VOICE_REQUEST_T {
 /* NULL disables QSPI playback. A supplied interface must outlive the audio tasks. */
 platform_err_t audio_playback_app_init(const qspi_access_t *p_storage_access);
 platform_err_t audio_playback_app_play(const audio_data_source_t *p_source);
-/* COMM keeps the latest TTS/MP3 request. OK means submitted, not started. */
-platform_err_t audio_playback_app_play_control(audio_playback_mode_t mode, uint32_t track_id);
+/* COMM keeps the latest TTS/MP3 request. RTC accepts QSPI single play while idle.
+ * OK means submitted, not started. */
+platform_err_t          audio_playback_app_play_control(audio_playback_mode_t   mode,
+                                                        uint32_t                track_id,
+                                                        audio_playback_origin_t origin);
 audio_playback_status_t audio_playback_app_status_get(void);
 /* Built-in SD source: BUSY until card presence is confirmed, HW when absent.
  * OK means request enqueued; presence is checked again before startup. */

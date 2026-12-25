@@ -206,11 +206,16 @@ static platform_err_t checkpoint_play_voice_item(const checkpoint_voice_item_t *
     return audio_playback_app_voice_request(&request);
 }
 
-static platform_err_t checkpoint_action_play(void *p_context, uint8_t item_number) {
+static platform_err_t checkpoint_play_item(const checkpoint_config_t *p_config,
+                                           uint8_t                    item_number,
+                                           audio_playback_origin_t    origin) {
     checkpoint_voice_item_t item = {0};
-    const platform_err_t    ret  = checkpoint_config_voice_item_get(p_context, item_number, &item);
-    return (PLATFORM_ERR_OK == ret) ? checkpoint_play_voice_item(&item, AUDIO_PLAYBACK_ORIGIN_COMM)
-                                    : ret;
+    const platform_err_t    ret  = checkpoint_config_voice_item_get(p_config, item_number, &item);
+    return (PLATFORM_ERR_OK == ret) ? checkpoint_play_voice_item(&item, origin) : ret;
+}
+
+static platform_err_t checkpoint_action_play(void *p_context, uint8_t item_number) {
+    return checkpoint_play_item(p_context, item_number, AUDIO_PLAYBACK_ORIGIN_COMM);
 }
 
 static platform_err_t checkpoint_action_stop(void *p_context) {
@@ -322,6 +327,22 @@ static void checkpoint_pir_play(const checkpoint_pir_snapshot_t *p_snapshot) {
 }
 
 /* exported functions ---------------------------------------------------------------------------*/
+platform_err_t checkpoint_runtime_play_rtc_item(uint32_t id) {
+    if (0U == id || id > CHECKPOINT_CONFIG_ITEM_COUNT) {
+        return PLATFORM_ERR_PARAM;
+    }
+    if (NULL == p_checkpoint_lock) {
+        return PLATFORM_ERR_HW;
+    }
+    if (pdTRUE != xSemaphoreTake(p_checkpoint_lock, 0U)) {
+        return PLATFORM_ERR_BUSY;
+    }
+    const platform_err_t ret = checkpoint_play_item(&s_checkpoint_config, (uint8_t)id,
+                                                    AUDIO_PLAYBACK_ORIGIN_RTC);
+    (void)xSemaphoreGive(p_checkpoint_lock);
+    return ret;
+}
+
 uint8_t checkpoint_runtime_init(uint8_t eeprom_ready) {
     p_checkpoint_lock = xSemaphoreCreateMutexStatic(&s_checkpoint_lock_storage);
     checkpoint_config_defaults(&s_checkpoint_config, PROTO_CHECKPOINT_DEFAULT_ID);

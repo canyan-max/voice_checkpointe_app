@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Root>
     <WorkBenchVersion>
-        <Version>V1.2.07</Version>
+        <Version>V1.2.08</Version>
     </WorkBenchVersion>
     <MCUInfo>
         <MCUSerials>AT32F435</MCUSerials>
@@ -48,6 +48,22 @@
             <ModeSub name="Debug interface" value="SWD"/>
         </Mode>
     </DEBUG>
+    <ERTC>
+        <Mode>
+            <ModeSub name="ERTC_Enabled" value="TRUE"/>
+            <ModeSub name="ERTC_Calendar" value="TRUE"/>
+        </Mode>
+        <Parameters>
+            <ParametersSub name="Hours_24" value="6"/>
+            <ParametersSub name="Year" value="26"/>
+            <ParametersSub name="Month" value="12"/>
+            <ParametersSub name="Date" value="25"/>
+            <ParametersSub name="WeekDay" value="5"/>
+        </Parameters>
+        <Interrupts>
+            <InterruptsSub name="Interrupt_ALAF" value="TRUE"/>
+        </Interrupts>
+    </ERTC>
     <EXINT>
         <Mode>
             <ModeSub name="EXINT7" value="TRUE"/>
@@ -304,6 +320,8 @@
         <SVC_Handler>1;0;0;0;0;0</SVC_Handler>
         <PendSV_Handler>1;15;0;1;0;0</PendSV_Handler>
         <SysTick_Handler>1;15;0;1;0;1</SysTick_Handler>
+        <TAMP_STAMP_IRQHandler>0;5;0;1;0;0</TAMP_STAMP_IRQHandler>
+        <ERTC_WKUP_IRQHandler>0;5;0;1;0;0</ERTC_WKUP_IRQHandler>
         <FLASH_IRQHandler>0;5;0;1;0;0</FLASH_IRQHandler>
         <CRM_IRQHandler>0;5;0;1;0;0</CRM_IRQHandler>
         <EDMA_Stream1_IRQHandler>1;5;0;1;0;1</EDMA_Stream1_IRQHandler>
@@ -316,6 +334,7 @@
         <USART2_IRQHandler>1;5;0;1;0;1</USART2_IRQHandler>
         <USART3_IRQHandler>1;5;0;1;0;1</USART3_IRQHandler>
         <EXINT15_10_IRQHandler>1;5;0;1;0;1</EXINT15_10_IRQHandler>
+        <ERTCAlarm_IRQHandler>1;5;0;1;0;1</ERTCAlarm_IRQHandler>
         <SPI3_I2S3EXT_IRQHandler>0;5;0;1;0;0</SPI3_I2S3EXT_IRQHandler>
         <UART4_IRQHandler>1;5;0;1;0;1</UART4_IRQHandler>
         <UART5_IRQHandler>1;5;0;1;0;1</UART5_IRQHandler>
@@ -622,7 +641,7 @@
         </Signal>
     </GPIO>
     <ClockConfiguration>
-        <rtcsel>0</rtcsel>
+        <rtcsel>1</rtcsel>
         <rtcdiv>2</rtcdiv>
         <hext>8.000000</hext>
         <pllrcs>0</pllrcs>
@@ -773,5 +792,6 @@
         <RankSub RankNum="18" FixPosFlag="FALSE" FuncName="wk_dma1_channel4_init" InstanceName="DMA1_Channel4" CodeSection="dma1_channel4_init" MainDoNotCallFlag="FALSE"/>
         <RankSub RankNum="50" FixPosFlag="FALSE" FuncName="wk_uart4_init" InstanceName="UART4" CodeSection="uart4 function" MainDoNotCallFlag="FALSE"/>
         <RankSub RankNum="19" FixPosFlag="FALSE" FuncName="wk_dma1_channel5_init" InstanceName="DMA1_Channel5" CodeSection="dma1_channel5_init" MainDoNotCallFlag="FALSE"/>
+        <RankSub RankNum="78" FixPosFlag="FALSE" FuncName="wk_ertc_init" InstanceName="ERTC" CodeSection="ertc function" MainDoNotCallFlag="FALSE"/>
     </FunctionRankInfo>
 </Root>

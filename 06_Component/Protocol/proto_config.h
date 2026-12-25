@@ -29,6 +29,7 @@ extern "C" {
 #define PROTO_CONFIG_SSID_MAX (32U)
 #define PROTO_CONFIG_PASSWORD_MAX (63U)
 #define PROTO_CONFIG_WIFI_VERSION_MAX (31U)
+#define PROTO_CONFIG_RTC_ALARM_SLOTS (4U)
 
 /* typedef --------------------------------------------------------------------------------------*/
 typedef enum PROTO_CONFIG_RESULT_T {
@@ -42,6 +43,7 @@ typedef enum PROTO_CONFIG_REPLY_T {
     PROTO_CONFIG_REPLY_ERROR = 0U,
     PROTO_CONFIG_REPLY_ACCEPTED,
     PROTO_CONFIG_REPLY_BUSY,
+    PROTO_CONFIG_REPLY_OK,
 } proto_config_reply_t;
 
 typedef struct PROTO_CONFIG_PARSER_T {
@@ -62,6 +64,10 @@ typedef enum PROTO_CONFIG_COMMAND_T {
     PROTO_CONFIG_4G_READ_CONFIG,
     PROTO_CONFIG_WIFI_READ_CONFIG,
     PROTO_CONFIG_4G_READ_IDENTITY,
+    PROTO_CONFIG_RTC_SET,
+    PROTO_CONFIG_RTC_READ_TIME,
+    PROTO_CONFIG_RTC_ALARM_SET,
+    PROTO_CONFIG_RTC_READ_ALARM,
 } proto_config_command_t;
 
 typedef struct PROTO_CONFIG_WIFI_T {
@@ -85,12 +91,37 @@ typedef struct PROTO_CONFIG_MODEM_IDENTITY_T {
     uint8_t signal_ber;
 } proto_config_modem_identity_t;
 
+typedef struct PROTO_CONFIG_RTC_T {
+    uint16_t year;
+    uint8_t  month;
+    uint8_t  day;
+    uint8_t  hour;
+    uint8_t  minute;
+    uint8_t  second;
+} proto_config_rtc_t;
+
+typedef enum PROTO_CONFIG_ALARM_TYPE_T {
+    PROTO_CONFIG_ALARM_MP3 = 0U,
+    PROTO_CONFIG_ALARM_TTS,
+} proto_config_alarm_type_t;
+
+typedef struct PROTO_CONFIG_ALARM_T {
+    uint32_t                  id; /* Zero on an enable-only request or in an unused slot. */
+    uint32_t                  time_s;
+    proto_config_alarm_type_t type;
+    uint8_t                   slot;
+    uint8_t                   enabled;
+} proto_config_alarm_t;
+
 typedef struct PROTO_CONFIG_REQUEST_T {
     proto_config_command_t command;
     union {
         proto_config_wifi_t           wifi;
         proto_config_modem_t          modem;
         proto_config_modem_identity_t identity;
+        proto_config_rtc_t            rtc;
+        proto_config_alarm_t          alarm;
+        proto_config_alarm_t          alarms[PROTO_CONFIG_RTC_ALARM_SLOTS];
     } value;
 } proto_config_request_t;
 

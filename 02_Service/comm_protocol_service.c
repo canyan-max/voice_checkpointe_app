@@ -179,6 +179,29 @@ static void comm_config_handle(comm_protocol_service_t    *p_service,
                     result = p_actions->pf_wifi_config_get(&command.value.wifi);
                 }
                 break;
+            case PROTO_CONFIG_RTC_SET:
+                if (NULL != p_actions->pf_rtc_time_set) {
+                    result = p_actions->pf_rtc_time_set(&command.value.rtc);
+                }
+                break;
+            case PROTO_CONFIG_RTC_READ_TIME:
+                readback = 1U;
+                if (NULL != p_actions->pf_rtc_time_get) {
+                    result = p_actions->pf_rtc_time_get(&command.value.rtc);
+                }
+                break;
+            case PROTO_CONFIG_RTC_ALARM_SET:
+                if (NULL != p_actions->pf_rtc_alarm_set) {
+                    result = p_actions->pf_rtc_alarm_set(&command.value.alarm);
+                }
+                break;
+            case PROTO_CONFIG_RTC_READ_ALARM:
+                readback = 1U;
+                if (NULL != p_actions->pf_rtc_alarms_get) {
+                    result = p_actions->pf_rtc_alarms_get(command.value.alarms,
+                                                          PROTO_CONFIG_RTC_ALARM_SLOTS);
+                }
+                break;
         }
     }
     proto_config_bytes_t reply = {0};
@@ -194,15 +217,20 @@ static void comm_config_handle(comm_protocol_service_t    *p_service,
     if (0U == reply.size) {
         proto_config_reply_t status = PROTO_CONFIG_REPLY_ERROR;
         if (PLATFORM_ERR_OK == result) {
-            status = PROTO_CONFIG_REPLY_ACCEPTED;
+            status = (PROTO_CONFIG_RTC_SET == command.command ||
+                      PROTO_CONFIG_RTC_ALARM_SET == command.command)
+                         ? PROTO_CONFIG_REPLY_OK
+                         : PROTO_CONFIG_REPLY_ACCEPTED;
         } else if (PLATFORM_ERR_BUSY == result) {
             status = PROTO_CONFIG_REPLY_BUSY;
         }
         reply = proto_config_reply_bytes(status);
     }
-    if (PLATFORM_ERR_OK !=
-        p_service->pf_send(COMM_PROTOCOL_REPLY_CONFIG, reply.p_data, reply.size)) {
-        plat_log_w("COMM CFG reply send failed");
+    const platform_err_t send_ret = p_service->pf_send(COMM_PROTOCOL_REPLY_CONFIG, reply.p_data,
+                                                       reply.size);
+    if (PLATFORM_ERR_OK != send_ret) {
+        plat_log_w("COMM CFG reply send failed: ret=%d bytes=%u", (int)send_ret,
+                   (unsigned int)reply.size);
     }
 }
 
@@ -424,7 +452,11 @@ platform_err_t comm_protocol_service_init(comm_protocol_service_t       *p_servi
                           NULL != p_actions->pf_wifi_factory_reset ||
                           NULL != p_actions->pf_modem_config_get ||
                           NULL != p_actions->pf_modem_identity_get ||
-                          NULL != p_actions->pf_wifi_config_get,
+                          NULL != p_actions->pf_wifi_config_get ||
+                          NULL != p_actions->pf_rtc_time_set ||
+                          NULL != p_actions->pf_rtc_time_get ||
+                          NULL != p_actions->pf_rtc_alarm_set ||
+                          NULL != p_actions->pf_rtc_alarms_get,
         .mp3_enabled    = NULL != p_actions->pf_mp3_status,
         .file_enabled   = NULL != p_actions->pf_file_receive,
     };

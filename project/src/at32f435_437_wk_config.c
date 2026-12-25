@@ -234,6 +234,9 @@ void wk_periph_clock_config(void)
   /* enable i2c2 periph clock */
   crm_periph_clock_enable(CRM_I2C2_PERIPH_CLOCK, TRUE);
 
+  /* enable pwc periph clock */
+  crm_periph_clock_enable(CRM_PWC_PERIPH_CLOCK, TRUE);
+
   /* enable usart1 periph clock */
   crm_periph_clock_enable(CRM_USART1_PERIPH_CLOCK, TRUE);
 
@@ -272,6 +275,7 @@ void wk_nvic_config(void)
   nvic_irq_enable(USART2_IRQn, 5, 0);
   nvic_irq_enable(USART3_IRQn, 5, 0);
   nvic_irq_enable(EXINT15_10_IRQn, 5, 0);
+  nvic_irq_enable(ERTCAlarm_IRQn, 5, 0);
   nvic_irq_enable(UART4_IRQn, 5, 0);
   nvic_irq_enable(UART5_IRQn, 5, 0);
   nvic_irq_enable(DMA1_Channel1_IRQn, 5, 0);

@@ -6,6 +6,7 @@
  ******************************************************************************
  */
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <limits.h>
 #include <stdio.h>
@@ -1317,8 +1318,9 @@ static void audio_app_play_handle(const audio_app_player_command_t *p_command,
         audio_app_play_reject(p_command, PLATFORM_ERR_BUSY);
         return;
     }
-    /* A different request may have started after the PIR task checked availability. */
-    if (AUDIO_PLAYBACK_ORIGIN_PIR == p_command->origin &&
+    /* PIR and RTC triggers expire if the audio path is occupied before start. */
+    if ((AUDIO_PLAYBACK_ORIGIN_PIR == p_command->origin ||
+         AUDIO_PLAYBACK_ORIGIN_RTC == p_command->origin) &&
         (AUDIO_PLAYER_SERVICE_STATE_IDLE != state || 0U != decoder_busy ||
          0U != p_runtime->replacement_pending || 0U != p_runtime->mp3_next_pending)) {
         audio_app_play_reject(p_command, PLATFORM_ERR_BUSY);
@@ -2080,6 +2082,23 @@ static platform_err_t audio_app_mp3_enqueue(const audio_app_player_command_t *p_
     return PLATFORM_ERR_OK;
 }
 
+static bool audio_app_rtc_can_submit(bool qspi) {
+    taskENTER_CRITICAL();
+    const bool idle = AUDIO_PLAYER_SERVICE_STATE_IDLE ==
+                          audio_player_service_state_get(&audio_app_player_service) &&
+                      0U == audio_app_decoder_inflight &&
+                      0U != audio_app_media_allows_play(AUDIO_PLAYBACK_ORIGIN_RTC) &&
+                      (!qspi || AUDIO_APP_MEDIA_QSPI_EDIT != s_media_owner);
+    taskEXIT_CRITICAL();
+    if (!idle || 0U != uxQueueMessagesWaiting(audio_app_player_command_queue) ||
+        pdTRUE != xSemaphoreTake(p_comm_request_mutex, 0U)) {
+        return false;
+    }
+    const bool comm_idle = 0U == s_comm_request_pending;
+    (void)xSemaphoreGive(p_comm_request_mutex);
+    return comm_idle;
+}
+
 audio_playback_status_t audio_playback_app_status_get(void) {
     taskENTER_CRITICAL();
     const audio_playback_status_t status = s_playback_status;
@@ -2087,7 +2106,13 @@ audio_playback_status_t audio_playback_app_status_get(void) {
     return status;
 }
 
-platform_err_t audio_playback_app_play_control(audio_playback_mode_t mode, uint32_t track_id) {
+platform_err_t audio_playback_app_play_control(audio_playback_mode_t   mode,
+                                               uint32_t                track_id,
+                                               audio_playback_origin_t origin) {
+    if (AUDIO_PLAYBACK_ORIGIN_COMM != origin &&
+        (AUDIO_PLAYBACK_ORIGIN_RTC != origin || AUDIO_PLAYBACK_MODE_SINGLE != mode)) {
+        return PLATFORM_ERR_PARAM;
+    }
     audio_app_player_command_type_t type = AUDIO_APP_PLAYER_COMMAND_PLAY_MP3;
     switch (mode) {
         case AUDIO_PLAYBACK_MODE_SINGLE:
@@ -2110,8 +2135,14 @@ platform_err_t audio_playback_app_play_control(audio_playback_mode_t mode, uint3
     const audio_app_player_command_t command = {
         .type     = type,
         .track_id = track_id,
-        .origin   = AUDIO_PLAYBACK_ORIGIN_COMM,
+        .origin   = origin,
     };
+    if (AUDIO_PLAYBACK_ORIGIN_RTC == origin) {
+        if (NULL == audio_app_player_command_queue || NULL == p_comm_request_mutex) {
+            return PLATFORM_ERR_HW;
+        }
+        return audio_app_rtc_can_submit(true) ? audio_app_mp3_enqueue(&command) : PLATFORM_ERR_BUSY;
+    }
     return audio_app_comm_request_submit(&command, NULL);
 }
 
@@ -2193,6 +2224,10 @@ platform_err_t audio_playback_app_voice_request(
     }
     if (AUDIO_PLAYBACK_ORIGIN_PIR == p_request->origin &&
         0U != audio_app_comm_request_peek(NULL, NULL)) {
+        return PLATFORM_ERR_BUSY;
+    }
+    if (AUDIO_PLAYBACK_ORIGIN_RTC == p_request->origin &&
+        (NULL == p_comm_request_mutex || !audio_app_rtc_can_submit(false))) {
         return PLATFORM_ERR_BUSY;
     }
 

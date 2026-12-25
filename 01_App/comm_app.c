@@ -8,6 +8,7 @@
  */
 
 /* includes -----------------------------------------------------------------*/
+#include <stdbool.h>
 #include <string.h>
 #include "FreeRTOS.h"
 #include "task.h"
@@ -15,9 +16,12 @@
 #include "audio_import_app.h"
 #include "audio_playback_app.h"
 #include "board_media_app.h"
+#include "board_poll_app.h"
+#include "checkpoint_config.h"
 #include "plat_log.h"
 #include "plat_sys.h"
 #include "remote_modem_app.h"
+#include "rtc_service.h"
 #include "wifi_app.h"
 
 /* define -------------------------------------------------------------------*/
@@ -40,6 +44,7 @@
 
 _Static_assert(PROTO_CONFIG_ACCESS_ID_BYTES == REMOTE_MODEM_ID_SIZE, "4G ID length mismatch");
 _Static_assert(PROTO_CONFIG_HOST_MAX == REMOTE_MODEM_HOST_MAX, "4G host length mismatch");
+_Static_assert(PROTO_CONFIG_RTC_ALARM_SLOTS == RTC_ALARM_SLOT_COUNT, "RTC alarm slot mismatch");
 _Static_assert(PROTO_CONFIG_IMEI_BYTES == REMOTE_MODEM_IMEI_SIZE &&
                    PROTO_CONFIG_ICCID_BYTES == REMOTE_MODEM_ICCID_SIZE &&
                    PROTO_CONFIG_IMSI_BYTES == REMOTE_MODEM_IMSI_SIZE,
@@ -74,6 +79,7 @@ typedef enum COMM_MASTER_RESULT_T {
 /* variables ----------------------------------------------------------------*/
 static comm_app_io_t           s_comm_io;
 static TaskHandle_t            s_comm_task;
+static TaskHandle_t            p_comm_tx_task;
 static StaticTask_t            s_comm_task_control;
 static StackType_t             s_comm_stack[COMM_STACK_WORDS];
 static comm_protocol_service_t s_protocol;
@@ -109,6 +115,37 @@ proto_modbus_read_result_t comm_app_energy_read(
 }
 
 /* private functions --------------------------------------------------------*/
+static void comm_tx_done(platform_err_t result) {
+    BaseType_t wake = pdFALSE;
+    (void)xTaskNotifyFromISR(p_comm_tx_task, (uint32_t)result, eSetValueWithOverwrite, &wake);
+    portYIELD_FROM_ISR(wake);
+}
+
+static platform_err_t comm_send_wait(const comm_app_io_t *p_io,
+                                     const uint8_t       *p_data,
+                                     uint16_t             size,
+                                     uint32_t             timeout_ms) {
+    /* Only COMM sends, one port at a time, so both ports share its notification slot. */
+    const platform_err_t ret = p_io->pf_send_start(p_data, size, comm_tx_done);
+    if (PLATFORM_ERR_OK != ret) {
+        return ret;
+    }
+
+    uint32_t result = 0U;
+    if (pdTRUE == xTaskNotifyWait(0U, 0U, &result, pdMS_TO_TICKS(timeout_ms))) {
+        return (platform_err_t)result;
+    }
+
+    /* Stop the driver before the caller can reuse the buffer. */
+    const platform_err_t abort_ret = p_io->pf_send_abort();
+    /* Completion may have arrived between the wait expiring and the abort. */
+    const BaseType_t completed = xTaskNotifyWait(0U, 0U, &result, 0U);
+    if (PLATFORM_ERR_OK != abort_ret) {
+        return abort_ret;
+    }
+    return (pdTRUE == completed) ? (platform_err_t)result : PLATFORM_ERR_TIMEOUT;
+}
+
 static platform_err_t
 comm_send_reply(comm_protocol_reply_kind_t kind, const uint8_t *p_data, uint16_t size) {
     uint32_t timeout_ms = COMM_TX_TIMEOUT_MS;
@@ -126,7 +163,7 @@ comm_send_reply(comm_protocol_reply_kind_t kind, const uint8_t *p_data, uint16_t
             timeout_ms = wire_ms + COMM_CFG_TX_MARGIN_MS;
         }
     }
-    return s_comm_io.pf_send(p_data, size, timeout_ms);
+    return comm_send_wait(&s_comm_io, p_data, size, timeout_ms);
 }
 
 static platform_err_t comm_modem_config_get(proto_config_modem_t *p_config) {
@@ -175,6 +212,101 @@ static platform_err_t comm_wifi_config_get(proto_config_wifi_t *p_config) {
         memcpy(p_config->ssid, config.apcfg.ssid, sizeof(config.apcfg.ssid));
         memcpy(p_config->password, config.apcfg.password, sizeof(config.apcfg.password));
         memcpy(p_config->version, config.version, sizeof(config.version));
+    }
+    return ret;
+}
+
+/* RS485 and Wi-Fi share one calendar. Only the ownership flag is in the critical section. */
+static platform_err_t comm_rtc_time_set(const proto_config_rtc_t *p_time) {
+    if (NULL == p_time) {
+        return PLATFORM_ERR_PARAM;
+    }
+    if (0U == board_poll_app_rtc_try_acquire()) {
+        return PLATFORM_ERR_BUSY;
+    }
+
+    const rtc_time_t time = {
+        .year   = p_time->year,
+        .month  = p_time->month,
+        .day    = p_time->day,
+        .hour   = p_time->hour,
+        .minute = p_time->minute,
+        .second = p_time->second,
+    };
+    const rtc_service_result_t ret = rtc_service_set(&time);
+    board_poll_app_rtc_release();
+    if (RTC_SERVICE_OK == ret) {
+        return PLATFORM_ERR_OK;
+    }
+    return (RTC_SERVICE_INVALID_TIME == ret) ? PLATFORM_ERR_PARAM : PLATFORM_ERR_HW;
+}
+
+static platform_err_t comm_rtc_time_get(proto_config_rtc_t *p_time) {
+    if (NULL == p_time) {
+        return PLATFORM_ERR_PARAM;
+    }
+    if (0U == board_poll_app_rtc_try_acquire()) {
+        return PLATFORM_ERR_BUSY;
+    }
+
+    rtc_time_t                 time = {0};
+    const rtc_service_result_t ret  = rtc_service_read(&time);
+    board_poll_app_rtc_release();
+    if (RTC_SERVICE_OK != ret) {
+        return PLATFORM_ERR_HW;
+    }
+    *p_time = (proto_config_rtc_t){
+        .year   = time.year,
+        .month  = time.month,
+        .day    = time.day,
+        .hour   = time.hour,
+        .minute = time.minute,
+        .second = time.second,
+    };
+    return PLATFORM_ERR_OK;
+}
+
+static platform_err_t comm_rtc_alarm_set(const proto_config_alarm_t *p_alarm) {
+    if (NULL == p_alarm ||
+        (PROTO_CONFIG_ALARM_TTS == p_alarm->type && p_alarm->id > CHECKPOINT_CONFIG_ITEM_COUNT)) {
+        return PLATFORM_ERR_PARAM;
+    }
+    if (0U == board_poll_app_rtc_try_acquire()) {
+        return PLATFORM_ERR_BUSY;
+    }
+    const rtc_alarm_t alarm = {
+        .id      = p_alarm->id,
+        .time_s  = p_alarm->time_s,
+        .action  = (PROTO_CONFIG_ALARM_TTS == p_alarm->type) ? RTC_ALARM_ACTION_TTS
+                                                             : RTC_ALARM_ACTION_MP3,
+        .enabled = 0U != p_alarm->enabled,
+    };
+    const platform_err_t ret = rtc_service_alarm_set(p_alarm->slot, &alarm);
+    board_poll_app_rtc_release();
+    return ret;
+}
+
+static platform_err_t comm_rtc_alarms_get(proto_config_alarm_t *p_alarms, size_t capacity) {
+    if (NULL == p_alarms || capacity < RTC_ALARM_SLOT_COUNT) {
+        return PLATFORM_ERR_PARAM;
+    }
+    if (0U == board_poll_app_rtc_try_acquire()) {
+        return PLATFORM_ERR_BUSY;
+    }
+    rtc_alarm_t          alarms[RTC_ALARM_SLOT_COUNT] = {0};
+    const platform_err_t ret = rtc_service_alarm_read(alarms, RTC_ALARM_SLOT_COUNT);
+    board_poll_app_rtc_release();
+    if (PLATFORM_ERR_OK == ret) {
+        for (size_t i = 0U; i < RTC_ALARM_SLOT_COUNT; ++i) {
+            p_alarms[i] = (proto_config_alarm_t){
+                .id      = alarms[i].id,
+                .time_s  = alarms[i].time_s,
+                .type    = (RTC_ALARM_ACTION_TTS == alarms[i].action) ? PROTO_CONFIG_ALARM_TTS
+                                                                      : PROTO_CONFIG_ALARM_MP3,
+                .slot    = (uint8_t)(i + 1U),
+                .enabled = alarms[i].enabled ? 1U : 0U,
+            };
+        }
     }
     return ret;
 }
@@ -258,7 +390,8 @@ static proto_mp3_result_t comm_mp3_play(proto_mp3_mode_t mode, uint32_t id) {
     if (PLATFORM_ERR_OK != ret) {
         return comm_mp3_result(ret);
     }
-    return comm_mp3_result(audio_playback_app_play_control(player_mode, id));
+    return comm_mp3_result(
+        audio_playback_app_play_control(player_mode, id, AUDIO_PLAYBACK_ORIGIN_COMM));
 }
 
 static void comm_master_finish(comm_master_result_t result, int detail, uint32_t now_ms) {
@@ -313,7 +446,8 @@ static void comm_master_start_request(void) {
         comm_master_finish(COMM_MASTER_RESULT_LOCAL, 0, s_master.request_ms);
         return;
     }
-    const platform_err_t ret = s_master_io.pf_send(frame, sizeof(frame), COMM_MASTER_TX_MS);
+    const platform_err_t ret = comm_send_wait(&s_master_io, frame, sizeof(frame),
+                                              COMM_MASTER_TX_MS);
     s_master.request_ms      = plat_tick_get_ms();
     s_master.last_rx_ms      = s_master.request_ms;
     if (PLATFORM_ERR_OK == ret) {
@@ -402,6 +536,7 @@ static void comm_task(void *p_parameter) {
     uint8_t rx[COMM_RX_CHUNK];
     (void)p_parameter;
 
+    p_comm_tx_task = xTaskGetCurrentTaskHandle();
     plat_log_i("COMM ready: id=%02X",
                (unsigned int)comm_protocol_service_checkpoint_id(&s_protocol));
     uint32_t    last_activity_ms = plat_tick_get_ms();
@@ -452,10 +587,15 @@ static void comm_task(void *p_parameter) {
     }
 }
 
+static bool comm_io_valid(const comm_app_io_t *p_io) {
+    return NULL != p_io && NULL != p_io->pf_init && NULL != p_io->pf_receive &&
+           NULL != p_io->pf_get_rx_progress && NULL != p_io->pf_send_start &&
+           NULL != p_io->pf_send_abort;
+}
+
 /* exported functions -------------------------------------------------------*/
 platform_err_t comm_app_master_init(const comm_app_io_t *p_io) {
-    if (NULL == p_io || NULL == p_io->pf_init || NULL == p_io->pf_receive ||
-        NULL == p_io->pf_send || NULL == p_io->pf_get_rx_progress) {
+    if (!comm_io_valid(p_io)) {
         return PLATFORM_ERR_PARAM;
     }
     if (NULL != s_comm_task) {
@@ -482,6 +622,10 @@ void comm_app_bind_board_actions(comm_protocol_actions_t *p_actions) {
     p_actions->pf_wifi_config_get      = comm_wifi_config_get;
     p_actions->pf_wifi_config_set      = wifi_app_config_set_request;
     p_actions->pf_wifi_factory_reset   = wifi_app_factory_reset_request;
+    p_actions->pf_rtc_time_set         = comm_rtc_time_set;
+    p_actions->pf_rtc_time_get         = comm_rtc_time_get;
+    p_actions->pf_rtc_alarm_set        = comm_rtc_alarm_set;
+    p_actions->pf_rtc_alarms_get       = comm_rtc_alarms_get;
     p_actions->pf_mp3_list             = comm_mp3_list;
     p_actions->pf_mp3_status           = comm_mp3_status;
     p_actions->pf_mp3_play             = comm_mp3_play;
@@ -492,8 +636,7 @@ void comm_app_bind_board_actions(comm_protocol_actions_t *p_actions) {
 platform_err_t comm_app_init(const comm_app_io_t           *p_io,
                              const comm_protocol_actions_t *p_actions,
                              void (*pf_periodic)(void)) {
-    if (NULL == p_actions || NULL == p_io || NULL == p_io->pf_init || NULL == p_io->pf_receive ||
-        NULL == p_io->pf_send || NULL == p_io->pf_get_rx_progress) {
+    if (NULL == p_actions || !comm_io_valid(p_io)) {
         return PLATFORM_ERR_PARAM;
     }
     if (NULL != s_comm_task) {

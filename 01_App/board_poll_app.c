@@ -14,22 +14,25 @@
 #include "board_poll_app.h"
 #include "alarm_output_service.h"
 #include "analog_input_service.h"
+#include "audio_import_app.h"
 #include "audio_playback_app.h"
 #include "audio_volume_app.h"
 #include "board_media_app.h"
 #include "camera_audio_activity_service.h"
 #include "camera_power_service.h"
+#include "checkpoint_runtime.h"
 #include "key_input_service.h"
 #include "plat_log.h"
 #include "plat_sys.h"
+#include "rtc_service.h"
 #include "sd_card_presence_app.h"
 
 /* define   -------------------------------------------------------------------------------------*/
 #define BOARD_POLL_PERIOD_MS            (10U)
 #define BOARD_POLL_ADC_ERROR_LOG_MS     (1000U)
-#define BOARD_POLL_ADC_SAMPLE_LOG_MS    (0U) /* Set to 1000U for PA0 peak diagnostics. */
 #define BOARD_POLL_STACK_WORDS          (1536U)
 #define BOARD_POLL_FIRST_SW             (3U)
+#define BOARD_POLL_RTC_PROBE_PERIOD_S   (0U) /* Set to 30 for Alarm A interrupt diagnostics. */
 
 /* typedef --------------------------------------------------------------------------------------*/
 
@@ -37,10 +40,11 @@
 _Static_assert(KEY_INPUT_SW3 == BOARD_MEDIA_SW3_INDEX && KEY_INPUT_SW4 == BOARD_MEDIA_SW4_INDEX,
                "Key indexes must match the media menu");
 
-static StaticTask_t           s_task_tcb;
-static StackType_t            s_task_stack[BOARD_POLL_STACK_WORDS];
-static TaskHandle_t           p_poll_task;
-static uint8_t                s_key_error_logged[KEY_INPUT_NUM];
+static StaticTask_t s_task_tcb;
+static StackType_t  s_task_stack[BOARD_POLL_STACK_WORDS];
+static TaskHandle_t p_poll_task;
+static uint8_t      s_key_error_logged[KEY_INPUT_NUM];
+static bool         s_rtc_busy;
 
 /* private  functions  --------------------------------------------------------------------------*/
 static void board_poll_dispatch_key(uint8_t index, button_event_t event, uint32_t now_ms) {
@@ -97,6 +101,63 @@ static void board_poll_alarm(void) {
         plat_log_w("Alarm output update failed: ret=%d", (int)ret);
     }
     s_error_logged = (PLATFORM_ERR_OK != ret);
+}
+
+static void board_poll_rtc_play(const rtc_alarm_event_t *p_event) {
+    const uint32_t id     = p_event->alarm.id;
+    const bool     mp3    = RTC_ALARM_ACTION_MP3 == p_event->alarm.action;
+    const char    *p_type = mp3 ? "mp3" : "tts";
+    platform_err_t ret    = PLATFORM_ERR_PARAM;
+    if (mp3) {
+        ret = audio_import_app_catalog_check(id);
+        if (PLATFORM_ERR_OK == ret) {
+            ret = audio_playback_app_play_control(AUDIO_PLAYBACK_MODE_SINGLE, id,
+                                                  AUDIO_PLAYBACK_ORIGIN_RTC);
+        }
+    } else if (RTC_ALARM_ACTION_TTS == p_event->alarm.action) {
+        ret = checkpoint_runtime_play_rtc_item(id);
+    }
+    if (PLATFORM_ERR_OK == ret) {
+        plat_log_i("RTC alarm_play_queued slot=%u type=%s id=%lu", (unsigned int)p_event->slot,
+                   p_type, (unsigned long)id);
+    } else {
+        plat_log_w("RTC alarm_play_skipped slot=%u type=%s id=%lu ret=%d",
+                   (unsigned int)p_event->slot, p_type, (unsigned long)id, (int)ret);
+    }
+}
+
+static void board_poll_rtc_alarm(void) {
+    static bool s_started;
+    if ((s_started && !rtc_service_alarm_pending()) || 0U == board_poll_app_rtc_try_acquire()) {
+        return;
+    }
+    const bool           first = !s_started;
+    rtc_alarm_event_t    event = {0};
+    const platform_err_t ret   = first ? rtc_service_alarm_start(BOARD_POLL_RTC_PROBE_PERIOD_S)
+                                       : rtc_service_alarm_poll(&event);
+    s_started                  = true;
+    board_poll_app_rtc_release();
+
+    if (event.probe) {
+        plat_log_i("RTC alarm_probe period_s=%u time=%02u:%02u:%02u",
+                   (unsigned int)BOARD_POLL_RTC_PROBE_PERIOD_S,
+                   (unsigned int)(event.time_s / 3600U), (unsigned int)(event.time_s / 60U % 60U),
+                   (unsigned int)(event.time_s % 60U));
+    }
+    if (0U != event.slot) {
+        plat_log_i("RTC alarm_due slot=%u type=%s id=%lu time=%02u:%02u:%02u",
+                   (unsigned int)event.slot,
+                   (RTC_ALARM_ACTION_MP3 == event.alarm.action) ? "mp3" : "tts",
+                   (unsigned long)event.alarm.id, (unsigned int)(event.time_s / 3600U),
+                   (unsigned int)(event.time_s / 60U % 60U), (unsigned int)(event.time_s % 60U));
+        board_poll_rtc_play(&event);
+    }
+    if (PLATFORM_ERR_OK != ret) {
+        plat_log_w("RTC alarm_arm_failed ret=%d", (int)ret);
+    } else if (first && 0U != BOARD_POLL_RTC_PROBE_PERIOD_S) {
+        plat_log_i("RTC alarm_probe_ready period_s=%u",
+                   (unsigned int)BOARD_POLL_RTC_PROBE_PERIOD_S);
+    }
 }
 
 static void board_poll_camera_power(uint32_t now_ms, const analog_input_sample_t *p_sample) {
@@ -158,11 +219,6 @@ static void board_poll_camera_audio(uint32_t now_ms, const analog_input_sample_t
 
 static void board_poll_analog(uint32_t now_ms, bool camera_ready) {
     static uint32_t s_last_error_log_ms;
-#if BOARD_POLL_ADC_SAMPLE_LOG_MS > 0U
-    static uint32_t s_last_sample_log_ms;
-    static uint16_t s_audio_peak_mv;
-    static bool     s_audio_window_valid;
-#endif
 
     platform_err_t        ret          = analog_input_service_poll(now_ms);
     analog_input_sample_t sample       = {0};
@@ -174,25 +230,6 @@ static void board_poll_analog(uint32_t now_ms, bool camera_ready) {
     if (PLATFORM_ERR_OK == ret) {
         ret = snapshot_ret;
     }
-#if BOARD_POLL_ADC_SAMPLE_LOG_MS > 0U
-    const uint32_t window_ms = now_ms - s_last_sample_log_ms;
-    /* Exclude audio snapshots carried over from before this window. */
-    if (PLATFORM_ERR_OK == snapshot_ret && sample.audio_valid &&
-        (now_ms - sample.audio_sample_ms) <= window_ms) {
-        if (sample.audio_mv > s_audio_peak_mv) {
-            s_audio_peak_mv = sample.audio_mv;
-        }
-        s_audio_window_valid = true;
-    }
-    if (window_ms >= BOARD_POLL_ADC_SAMPLE_LOG_MS) {
-        if (s_audio_window_valid) {
-            plat_log_i("ADC sample pa0_max_mv=%u", (unsigned int)s_audio_peak_mv);
-        }
-        s_last_sample_log_ms = now_ms;
-        s_audio_peak_mv      = 0U;
-        s_audio_window_valid = false;
-    }
-#endif
     if (PLATFORM_ERR_OK != ret && (now_ms - s_last_error_log_ms) >= BOARD_POLL_ADC_ERROR_LOG_MS) {
         s_last_error_log_ms = now_ms;
         plat_log_w("ADC sampling failed: ret=%d", (int)ret);
@@ -236,12 +273,29 @@ static void board_poll_task(void *p_context) {
         if (NULL != pf_poll_pir) {
             pf_poll_pir(now_ms);
         }
+        board_poll_rtc_alarm();
 
         vTaskDelay(pdMS_TO_TICKS(BOARD_POLL_PERIOD_MS));
     }
 }
 
 /* exported functions ---------------------------------------------------------------------------*/
+uint8_t board_poll_app_rtc_try_acquire(void) {
+    taskENTER_CRITICAL();
+    const bool acquired = !s_rtc_busy;
+    if (acquired) {
+        s_rtc_busy = true;
+    }
+    taskEXIT_CRITICAL();
+    return acquired ? 1U : 0U;
+}
+
+void board_poll_app_rtc_release(void) {
+    taskENTER_CRITICAL();
+    s_rtc_busy = false;
+    taskEXIT_CRITICAL();
+}
+
 uint8_t board_poll_app_start(void (*pf_pir_poll)(uint32_t now_ms)) {
     if (NULL == p_poll_task) {
         plat_log_i("Board keys: SW3/SW4 click=volume, "

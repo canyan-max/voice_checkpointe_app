@@ -36,6 +36,7 @@
 #include "plat_i2s.h"
 #include "plat_uart.h"
 #include "plat_gpio.h"
+#include "plat_rtc.h"
 
 /* add user code end private includes */
 
@@ -306,6 +307,7 @@ void USART1_IRQHandler(void)
 void USART2_IRQHandler(void)
 {
   /* add user code begin USART2_IRQ 0 */
+  plat_uart_tx_irq_handler(BOARD_UART_RS485_MASTER);
   plat_uart_rx_irq_handler(BOARD_UART_RS485_MASTER);
   /* add user code end USART2_IRQ 0 */
 
@@ -368,6 +370,32 @@ void EXINT15_10_IRQHandler(void)
   /* add user code begin EXINT15_10_IRQ 1 */
 
   /* add user code end EXINT15_10_IRQ 1 */
+}
+
+/**
+  * @brief  this function handles RTC Alarm through EXINT Line handler.
+  * @param  none
+  * @retval none
+  */
+void ERTCAlarm_IRQHandler(void)
+{
+  /* add user code begin ERTCAlarm_IRQ 0 */
+
+  /* add user code end ERTCAlarm_IRQ 0 */
+
+  if(ertc_interrupt_flag_get(ERTC_ALAF_FLAG) != RESET)
+  {
+    /* add user code begin ERTC_ALAF_FLAG */
+    plat_rtc_alarm_irq();
+    /* add user code end ERTC_ALAF_FLAG */
+  }
+
+  /* clear exint flag */
+  exint_flag_clear(EXINT_LINE_17);
+
+  /* add user code begin ERTCAlarm_IRQ 1 */
+
+  /* add user code end ERTCAlarm_IRQ 1 */
 }
 
 /**

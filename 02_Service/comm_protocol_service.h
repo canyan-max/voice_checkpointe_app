@@ -84,6 +84,10 @@ typedef struct COMM_PROTOCOL_ACTIONS_T {
     platform_err_t (*pf_modem_config_get)(proto_config_modem_t *p_config);
     platform_err_t (*pf_modem_identity_get)(proto_config_modem_identity_t *p_identity);
     platform_err_t (*pf_wifi_config_get)(proto_config_wifi_t *p_config);
+    platform_err_t (*pf_rtc_time_set)(const proto_config_rtc_t *p_time);
+    platform_err_t (*pf_rtc_time_get)(proto_config_rtc_t *p_time);
+    platform_err_t (*pf_rtc_alarm_set)(const proto_config_alarm_t *p_alarm);
+    platform_err_t (*pf_rtc_alarms_get)(proto_config_alarm_t *p_alarms, size_t capacity);
     proto_modbus_read_fn_t pf_modbus_read;
     void                  *p_modbus_context;
     proto_mp3_result_t (*pf_mp3_list)(uint8_t               offset,

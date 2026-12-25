@@ -31,6 +31,10 @@ uint8_t board_poll_app_start(void (*pf_pir_poll)(uint32_t now_ms));
 /* Media task context only. Merge result bits for the next poll without waiting. */
 void board_poll_app_post_media_events(uint32_t events);
 
+/* Task-context ownership shared by the board alarm poll and both CFG endpoints. */
+uint8_t board_poll_app_rtc_try_acquire(void);
+void    board_poll_app_rtc_release(void);
+
 #ifdef __cplusplus
 }
 #endif // end of __cplusplus
